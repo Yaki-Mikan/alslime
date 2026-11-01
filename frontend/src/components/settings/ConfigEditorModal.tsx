@@ -47,6 +47,7 @@ import {
     listProviderInstructions,
     getProviderInstruction,
     saveProviderInstruction,
+    resetProviderInstruction,
     listComfyDirectives,
     getComfyDirective,
     saveComfyDirective,
@@ -335,6 +336,8 @@ export const ConfigEditorModal: React.FC<Props> = ({
                 }),
                 file: '',
                 exists: true,
+                // 接続別の追加指示には同梱デフォルトが無い
+                hasDefault: false,
                 connectionId: connection.id,
                 locale,
                 }];
@@ -802,6 +805,22 @@ export const ConfigEditorModal: React.FC<Props> = ({
             loadProviderFiles().catch(() => {});
             showToast(t(CONFIG_EDITOR_I18N_KEYS.saved));
         } catch { showToast(t(CONFIG_EDITOR_I18N_KEYS.saveFailed)); }
+        finally { setIsSaving(false); }
+    };
+
+    // AIプロバイダ指示ファイルを同梱デフォルトへ戻す（編集内容破棄のため確認を挟む）
+    const handleResetProvider = async () => {
+        if (!selectedProviderId) return;
+        if (!window.confirm(t(CONFIG_EDITOR_I18N_KEYS.comfyDirectiveResetConfirm))) return;
+        setIsSaving(true);
+        try {
+            const restored = await resetProviderInstruction(backendUrl, selectedProviderId);
+            setContent(restored);
+            setIsDirty(false);
+            // exists 表示の更新（未作成のファイルも戻すと生まれる）。
+            loadProviderFiles().catch(() => {});
+            showToast(t(CONFIG_EDITOR_I18N_KEYS.comfyDirectiveResetDone));
+        } catch { showToast(t(CONFIG_EDITOR_I18N_KEYS.comfyDirectiveResetFailed)); }
         finally { setIsSaving(false); }
     };
 
@@ -1464,6 +1483,9 @@ export const ConfigEditorModal: React.FC<Props> = ({
     if (templateMode && editingTemplate) {
         menuItems.push({ key: 'default', label: tm(MATERIAL_I18N_KEYS.makeDefault), icon: <Star size={14} />, onClick: () => { void makeDefaultTemplate(); } });
         menuItems.push({ key: 'deleteTemplate', label: tm(MATERIAL_I18N_KEYS.deleteTemplate), icon: <Trash2 size={14} />, onClick: () => { void deleteTemplateNow(); }, danger: true });
+    }
+    if (isProviderCategory && providerFiles.find(file => file.id === selectedProviderId)?.hasDefault) {
+        menuItems.push({ key: 'reset', label: tm(MATERIAL_I18N_KEYS.resetDefault), icon: <RotateCcw size={14} />, onClick: () => { void handleResetProvider(); } });
     }
     if (isComfyDirectiveCategory && selectedComfyDirectiveId) {
         menuItems.push({ key: 'reset', label: tm(MATERIAL_I18N_KEYS.resetDefault), icon: <RotateCcw size={14} />, onClick: () => { void handleResetComfyDirective(); } });

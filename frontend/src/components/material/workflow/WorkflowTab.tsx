@@ -60,6 +60,8 @@ export const WorkflowTab: React.FC<WorkflowTabProps> = ({ backendUrl, uiCatalog,
     const [importError, setImportError] = useState('');
     const [isDragOver, setIsDragOver] = useState(false);
     const fileRef = useRef<HTMLInputElement>(null);
+    // 生成プリセットの保存の帯の置き場所（スクロールする欄の外）
+    const [saveBarEl, setSaveBarEl] = useState<HTMLDivElement | null>(null);
 
     // 見ている側（ComfyUI／APIサービス）。選ぶまでは今使っている仕組みの側
     const [view, setView] = useState<'comfyui' | 'api' | null>(null);
@@ -415,11 +417,15 @@ export const WorkflowTab: React.FC<WorkflowTabProps> = ({ backendUrl, uiCatalog,
                             onPresetsChanged={reloadApiPresets}
                             freeTier={freeTier}
                             hideHeading
+                            preferredName={config?.apiPresetDefault}
+                            saveBarTarget={saveBarEl}
                         />
                     </div>
                 )}
             </section>
         </div>
+            {/* 生成プリセットの保存の帯。スクロールする欄の外に置き、下端・左右の端いっぱいに常に見せる */}
+            {isApi && <div ref={setSaveBarEl} className="shrink-0" />}
 
             {toast && (
                 <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-40 bg-fg text-[rgb(var(--c-bg-rgb))] text-sm px-4 py-2 rounded-ui shadow-lg pointer-events-none">

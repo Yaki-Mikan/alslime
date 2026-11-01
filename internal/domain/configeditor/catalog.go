@@ -67,6 +67,8 @@ type ProviderInstruction struct {
 	ID    string // "antigravity" | "claude" | "gemini"
 	Label string // 表示名（カテゴリ Label と同じく現状は日本語 literal）
 	File  string // WORKSPACE_ROOT 相対の固定ファイル名
+	// NoDefault は同梱デフォルトを持たない（デフォルトへ戻せない）ことを表す。
+	NoDefault bool
 }
 
 // providerInstructions は AIプロバイダ指示ファイル定義の正本（順序維持）。
@@ -78,6 +80,17 @@ var providerInstructions = []ProviderInstruction{
 	{ID: "antigravity", Label: "Antigravity 指示ファイル", File: config.ProviderInstructionAntigravityFile},
 	{ID: "claude", Label: "Claude 指示ファイル", File: config.ProviderInstructionClaudeFile},
 	{ID: "gemini", Label: "Gemini 指示ファイル", File: config.ProviderInstructionGeminiFile},
+	// Muse Code は作業フォルダーの指示ファイルを読まないため、内蔵の基本指示を置き換える
+	// システムプロンプトが唯一の指示の入口。会話用・タグ判定用・容姿プロンプト用を編集対象にする
+	//（設定自動生成用は Claude と同じく対象外）。
+	{ID: "muse-ja", Label: "Muse Code システムプロンプト（日本語）", File: config.ProviderSystemPromptMuseJAFile},
+	{ID: "muse-en", Label: "Muse Code システムプロンプト（英語）", File: config.ProviderSystemPromptMuseENFile},
+	// メモリは Muse Code 自身も会話中に書き足すため、会話の返事を待つ間の保存はどちらかの書き込みを消し得る。
+	{ID: "muse-memory", Label: "Muse Code メモリ（MEMORY.md）", File: config.MuseMemoryFile, NoDefault: true},
+	{ID: "muse-tagjudge-ja", Label: "Muse Code タグ判定用システムプロンプト（ja）", File: config.ProviderSystemPromptMuseTagJudgeJAFile},
+	{ID: "muse-tagjudge-en", Label: "Muse Code タグ判定用システムプロンプト（en）", File: config.ProviderSystemPromptMuseTagJudgeENFile},
+	{ID: "muse-appearance-ja", Label: "Muse Code 容姿プロンプト用システムプロンプト（ja）", File: config.ProviderSystemPromptMuseAppearanceJAFile},
+	{ID: "muse-appearance-en", Label: "Muse Code 容姿プロンプト用システムプロンプト（en）", File: config.ProviderSystemPromptMuseAppearanceENFile},
 	{ID: "openai-compat-ja", Label: "API共通基本指示（日本語）", File: config.OpenAICompatSystemPromptFile("ja")},
 	{ID: "openai-compat-en", Label: "API共通基本指示（英語）", File: config.OpenAICompatSystemPromptFile("en")},
 	{ID: "openai-compat-openrouter-ja", Label: "OpenRouter基本指示（日本語）", File: config.OpenAICompatPresetPromptFile(apiproviders.PresetOpenRouter, "ja")},

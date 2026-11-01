@@ -10,6 +10,7 @@ import { createPortal } from 'react-dom';
 import { ChevronDown, ChevronRight, Loader2, Play, Save, Search, Square, X } from 'lucide-react';
 import { fetchTTSVoices, getTTSCharacterConfig, previewTTS, saveTTSCharacterConfig } from '../../api/tts';
 import type { TTSCharacterConfig, TTSVoice } from '../../api/tts';
+import { ToggleSwitch } from '../common/ToggleSwitch';
 import { resolveMessage, type I18NCatalog } from '../../api/i18n';
 
 interface Props {
@@ -122,6 +123,20 @@ export const TTSCharacterAssignForm: React.FC<Props> = ({ backendUrl, characterD
 
     return (
         <div className="space-y-3">
+            {/* キャラクター単位の読み上げ有効・無効。オフのキャラの発言は読み上げ計画で飛ばされる */}
+            <div className="space-y-1">
+                <ToggleSwitch
+                    checked={config.readEnabled}
+                    onChange={value => update('readEnabled', value)}
+                    label={t('tts.charAssign.readEnabled', 'このキャラクターを読み上げる')}
+                    labelPosition="right"
+                    accent="orange"
+                />
+                <p className="text-xs text-fg-muted">
+                    {t('tts.charAssign.readEnabledHint', 'オフにすると、このキャラクターの発言は読み上げずに飛ばします。')}
+                </p>
+            </div>
+
             {/* 紐づけ済みVoiceの表示と選択モーダル起動 */}
             <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-fg-muted">{t('tts.charAssign.voice', 'Voice')}</span>

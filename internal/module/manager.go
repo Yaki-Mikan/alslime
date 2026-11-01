@@ -29,7 +29,9 @@ import (
 const startupTimeout = 15 * time.Second
 
 // stopTimeout は stdin クローズによる自主終了を待つ上限（超過で Kill）。
-const stopTimeout = 5 * time.Second
+// TTS モジュールは終了時に、自分が起動した Irodori-TTS のモデル解放とプロセス停止まで
+// 行うため、その分の猶予を含めている。
+const stopTimeout = 20 * time.Second
 
 // Config はモジュール起動設定。
 type Config struct {

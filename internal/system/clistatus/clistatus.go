@@ -15,12 +15,17 @@ const (
 	cliIDGemini       = "gemini"
 	cliIDClaude       = "claude"
 	cliIDAntigravity  = "antigravity"
+	cliIDMuse         = "muse"
 	cliIDOpenAICompat = "openai_compat"
 
 	cliLabelGemini       = "Gemini CLI"
 	cliLabelClaude       = "Claude Code"
 	cliLabelAntigravity  = "Antigravity CLI"
+	cliLabelMuse         = "Muse Code"
 	cliLabelOpenAICompat = "API (OpenAI-compatible)"
+
+	// detailLoginSupported は AlSlime の画面からサインインを始められる CLI の行に付ける印。
+	detailLoginSupported = "loginSupported"
 
 	// labelKeyOpenAICompat は API の行の名前の文言キー。CLI の行の名前は製品名なので訳さない。
 	labelKeyOpenAICompat = "cli.openaiCompat.label"
@@ -35,6 +40,7 @@ const (
 	messageKeyLoginGemini      = "cli.gemini.loginRequired"
 	messageKeyLoginClaude      = "cli.claude.loginRequired"
 	messageKeyLoginAntigravity = "cli.antigravity.loginRequired"
+	messageKeyLoginMuse        = "cli.muse.loginRequired"
 )
 
 // Status は公開用 CLI 診断レスポンス。
@@ -76,6 +82,7 @@ type Checker struct {
 	ResolveGemini      func() (string, error)
 	ResolveClaude      func() (string, error)
 	ResolveAntigravity func() (string, error)
+	ResolveMuse        func() (string, error)
 	// WorkspaceAuth は配置運用の認証ファイル絶対パス（CLI 別）。
 	// routes 側が paths.Resolver 経由で解決して渡す。空なら配置運用は見ない。
 	WorkspaceAuth cliauth.WorkspacePaths
@@ -85,11 +92,12 @@ type Checker struct {
 	HasEnabledAPIConnection func() (bool, error)
 }
 
-// Resolvers は 3 CLI の起動パス解決をまとめて渡すための入れ物。
+// Resolvers は各 CLI の起動パス解決をまとめて渡すための入れ物。
 type Resolvers struct {
 	Gemini      func() (string, error)
 	Claude      func() (string, error)
 	Antigravity func() (string, error)
+	Muse        func() (string, error)
 }
 
 // New は配置運用の認証ファイルパスと起動パス解決を載せた Checker を返す。
@@ -103,6 +111,7 @@ func New(workspaceAuth cliauth.WorkspacePaths, resolvers Resolvers, hasEnabledAP
 		ResolveGemini:           resolvers.Gemini,
 		ResolveClaude:           resolvers.Claude,
 		ResolveAntigravity:      resolvers.Antigravity,
+		ResolveMuse:             resolvers.Muse,
 		HasEnabledAPIConnection: hasEnabledAPIConnection,
 	}
 }
@@ -127,9 +136,13 @@ func (c Checker) Check() Status {
 	applyAuth(&claude, auth.Claude(), messageKeyLoginClaude)
 	antigravity := checkResolved(cliIDAntigravity, cliLabelAntigravity, c.ResolveAntigravity)
 	applyAuth(&antigravity, auth.Antigravity(), messageKeyLoginAntigravity)
+	muse := checkResolved(cliIDMuse, cliLabelMuse, c.ResolveMuse)
+	applyAuth(&muse, auth.Muse(), messageKeyLoginMuse)
+	// Muse Code だけは AlSlime の画面からサインインを始められる（専用フォルダーで本体を login で起動する）。
+	muse.Details = map[string]any{detailLoginSupported: true}
 	openaiCompat := c.checkOpenAICompat()
 
-	results := []CLIStatus{gemini, claude, antigravity, openaiCompat}
+	results := []CLIStatus{gemini, claude, antigravity, muse, openaiCompat}
 	checks := make([]diagnostics.CheckResult, 0, len(results)*2)
 	for _, result := range results {
 		checks = append(checks, diagnostics.CheckResult{ID: result.ID, Status: result.Status})

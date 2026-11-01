@@ -33,9 +33,12 @@ import { useComfyModuleActive } from '../hooks/useComfyModuleActive';
 import { useTTSModuleActive } from '../hooks/useTTSModuleActive';
 import { getTTSEmojiList } from '../api/tts';
 import { MessageList } from './chat/MessageList';
+import { MuseLoginModal } from './MuseLoginModal';
 
 import { MessageInput } from './chat/MessageInput';
 import { ChatHeader } from './chat/ChatHeader';
+import { AIUsagePanel } from './chat/AIUsagePanel';
+import { useAIUsage } from '../hooks/useAIUsage';
 import { ChatEmptyState } from './chat/ChatEmptyState';
 import { HistoryView } from './history/HistoryView';
 import { NavRail, TabBar, type AppNavItem } from './shell/AppNav';
@@ -119,6 +122,8 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
         settingsLeaveGuardRef.current = guard;
     }, []);
     const [isStatusDrawerOpen, setIsStatusDrawerOpen] = useState(false);
+    // Muse Code のサインインの小窓（未サインインのエラー吹き出しから開く）。表示のたびに作り直す
+    const [museLoginOpen, setMuseLoginOpen] = useState(false);
     const [isQuickSettingsOpen, setIsQuickSettingsOpen] = useState(false);
     // チャット欄のモデル選択右のアイコンボタンから直接開くAIモデル設定モーダル
     const [isJobProgressOpen, setIsJobProgressOpen] = useState(false);
@@ -599,6 +604,8 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
         selectClaudeEffort,
         antigravityThinking,
         selectAntigravityThinking,
+        museEffort,
+        selectMuseEffort,
         antigravityStreamGuardLimit,
         selectAntigravityStreamGuardLimit,
         responseTimeoutMinutes,
@@ -612,6 +619,7 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
         handleRegenerateWithModel,
         regenerateClaudeEffort,
         regenerateAntigravityThinking,
+        regenerateMuseEffort,
         handleSaveEdit,
         pollJobStatus
     } = useChat({
@@ -651,6 +659,9 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
         ssrpSettings: currentSessionConfig,
         catalog: uiCatalog
     });
+
+    // Claude・Antigravity の利用制限の残り。起動したときと、応答が返って表示を更新したときに取り直す
+    const aiUsage = useAIUsage(BACKEND_URL, isLoading);
 
     useEffect(() => {
         console.log('[Chat] Current settings:', {
@@ -698,7 +709,8 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
         setMessages([]); // メッセージクリア
     };
 
-    const handleResumeSessionWrapper = async (session: any) => {
+    // showChat が偽なら表示中の画面を変えない（再読込の後の自動の開き直し。利用者が開いた設定・素材から戻さない）。
+    const handleResumeSessionWrapper = async (session: any, { showChat = true }: { showChat?: boolean } = {}) => {
         hasSessionContextRef.current = true;
         setIsRestoringSession(true);
         try {
@@ -710,7 +722,9 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                 console.warn('[Chat] Session resume failed; keeping current state');
                 return;
             }
-            setActiveView('chat');
+            if (showChat) {
+                setActiveView('chat');
+            }
 
             // SSRP設定はresume APIのレスポンスから取得（一覧APIはconfigを含まない）
             const activeConfig = result.config;
@@ -779,7 +793,7 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                     return;
                 }
                 console.log('[Chat] Restoring session after reload:', storedId);
-                await handleResumeSessionWrapper(target);
+                await handleResumeSessionWrapper(target, { showChat: false });
             } catch (e) {
                 console.error('[Chat] Session restore after reload failed:', e);
             }
@@ -1180,9 +1194,6 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
         },
     ];
 
-    // クイック設定に並べる、すべての会話に効く支援者向けの欄があるか
-    const hasSupportPanels = (isFeatureEnabled(enabledFeatures, FEATURE_COMFYUI) && comfyModuleActive)
-        || (isFeatureEnabled(enabledFeatures, FEATURE_TTS) && ttsModuleActive && (settings.uiLanguage || DEFAULT_UI_LANGUAGE) === 'ja');
     const useChatAreaBackground =
         settings.enableBackgroundImage &&
         (settings.backgroundImageFit ?? 'cover') === 'cover' &&
@@ -1193,6 +1204,13 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
 
     return (
         <div className="chat-viewport-shell flex app-bg text-fg">
+            {museLoginOpen && (
+                <MuseLoginModal
+                    onClose={() => setMuseLoginOpen(false)}
+                    backendUrl={BACKEND_URL}
+                    uiCatalog={uiCatalog}
+                />
+            )}
             <NavRail items={navItems} className="hidden md:flex" />
             <div className="flex-1 min-w-0 flex flex-col relative">
             {/* 状態欄（見出しの「状態」から開く。キャラの状態と時刻を埋め込み表示）。クイック設定と同じく右から出す */}
@@ -1264,6 +1282,9 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
             >
                 <div className="p-3 space-y-3">
                         <>
+                        {/* AI 利用状況（Claude・Antigravity の利用制限の残り。取れた分だけ出る） */}
+                        <AIUsagePanel usage={aiUsage} uiCatalog={uiCatalog} />
+
                         {/* タグ判定・ワークフロー設定パネル（支援者機能が有効 かつ モジュール
                             連携済みのときのみ表示。他の画像生成系 UI と同条件） */}
                         {isFeatureEnabled(enabledFeatures, FEATURE_COMFYUI) && comfyModuleActive && (
@@ -1534,7 +1555,6 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                         runningJobCount={runningJobCount}
                         isPrepareOpen={isRolePlaySettingsOpen}
                         onOpenStatus={() => setIsStatusDrawerOpen(true)}
-                        showQuickSettings={hasSupportPanels}
                         isQuickSettingsOpen={isQuickSettingsOpen}
                         onToggleQuickSettings={() => setIsQuickSettingsOpen(v => !v)}
                         onTogglePrepare={isRolePlaySettingsOpen ? handleCloseRolePlaySettings : handleOpenRolePlaySettings}
@@ -1575,6 +1595,7 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                     ) : (
                         <MessageList
                             messages={messages}
+                            active={activeView === 'chat'}
                             settings={settings}
                             editingState={editingState}
                             onEditStart={(msgId, turnIndex, content) => setEditingState({ messageId: msgId, turnIndex: turnIndex, content })}
@@ -1585,6 +1606,7 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                             onRegenerateWithModel={handleRegenerateWithModel}
                             regenerateClaudeEffort={regenerateClaudeEffort}
                             regenerateAntigravityThinking={regenerateAntigravityThinking}
+                            regenerateMuseEffort={regenerateMuseEffort}
                             models={models}
                             selectedModel={selectedModel}
                             selectedModelProvider={selectedModelProvider}
@@ -1596,6 +1618,7 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                             uiCatalog={uiCatalog}
                             enabledFeatures={enabledFeatures}
                             imageGenEnabled={isImageGenAvailable(enabledFeatures, comfyModuleActive)}
+                            imageBackend={imageBackendSelection?.imageBackend ?? null}
                             ttsEnabled={isFeatureEnabled(enabledFeatures, FEATURE_TTS) && ttsModuleActive}
                             ttsEmojiList={ttsEmojiList}
                             getTTSPresetVoiceDesign={getTTSPresetVoiceDesign}
@@ -1603,6 +1626,7 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                             actionChoices={actionChoices}
                             selectedChoice={selectedChoice}
                             onSelectChoice={setSelectedChoice}
+                            onOpenMuseLogin={() => setMuseLoginOpen(true)}
                         />
                     )}
 
@@ -1625,6 +1649,8 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                             onSelectClaudeEffort={selectClaudeEffort}
                             antigravityThinking={antigravityThinking}
                             onSelectAntigravityThinking={selectAntigravityThinking}
+                            museEffort={museEffort}
+                            onSelectMuseEffort={selectMuseEffort}
                             antigravityStreamGuardLimit={antigravityStreamGuardLimit}
                             onSelectAntigravityStreamGuardLimit={selectAntigravityStreamGuardLimit}
                             responseTimeoutMinutes={responseTimeoutMinutes}
@@ -1636,6 +1662,7 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                             uiCatalog={uiCatalog}
                             allowEmptySend={!!selectedChoice}
                             chatSendKey={settings.chatSendKey}
+                            aiUsage={aiUsage}
                         />
                     </div>
                 </main>

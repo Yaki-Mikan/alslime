@@ -20,6 +20,13 @@ import {
     type RegenerateClaudeEffort,
 } from '../constants/claude';
 import {
+    cleanMuseEffort,
+    museEffortsOf,
+    normalizeMuseEffort,
+    normalizeRegenerateMuseEffort,
+    type MuseEffort,
+} from '../constants/muse';
+import {
     DEFAULT_ANTIGRAVITY_STREAM_GUARD_LIMIT,
     DEFAULT_ANTIGRAVITY_THINKING,
     antigravityThinkingLevelsOf,
@@ -33,6 +40,7 @@ import {
     normalizeChatResponseTimeoutMinutes,
 } from '../constants/chatTimeout';
 import type { Settings as SettingsType } from '../types/Settings';
+import { isModelProvider, type ModelProvider } from '../constants/providers';
 import { CHAT_VIEW_I18N_KEYS, CHAT_VIEW_LOCALIZED_TEXT, CHAT_VIEW_TEXT_FALLBACK_JA } from '../constants/i18n';
 import { formatNested, resolveMessage, type I18NCatalog } from '../api/i18n';
 
@@ -60,14 +68,17 @@ export interface Model {
     remoteModelId?: string;
     /** Antigravity で選べる Thinking レベル（サーバ正本）。無ければ選択 UI を出さない */
     thinkingLevels?: string[];
+    /** Muse Code で選べる推論の深さ（サーバ正本。本体のモデル一覧の段階） */
+    efforts?: string[];
 }
 
-export type ModelProvider = 'antigravity' | 'claude' | 'gemini' | 'openai_compat';
+export type { ModelProvider };
 
 /** 別モデル再生成の詳細指定。省略した項目は再生成用に保持している値を使う。 */
 export interface RegenerateModelOptions {
     claudeEffort?: RegenerateClaudeEffort;
     antigravityThinking?: AntigravityThinking;
+    museEffort?: MuseEffort;
 }
 
 /**
@@ -78,6 +89,7 @@ export interface RegenerateModelOptions {
 export const getModelProvider = (modelId: string): ModelProvider => {
     if (modelId.startsWith('antigravity')) return 'antigravity';
     if (modelId.startsWith('claude-')) return 'claude';
+    if (modelId === 'muse' || modelId.startsWith('muse-')) return 'muse';
     if (modelId.startsWith('openai_compat:')) return 'openai_compat';
     return 'gemini';
 };
@@ -169,6 +181,7 @@ interface ChatSubmitPayload {
     geminiTempFileMode: boolean;
     claudeEffort: ClaudeEffort;
     antigravityThinking: AntigravityThinking;
+    museEffort: MuseEffort;
     antigravityMaxStreamCalls: number;
     responseTimeoutMinutes: number;
     enableResponseBackup: boolean;
@@ -212,10 +225,13 @@ export const useChat = ({ backendUrl, settings, currentSessionId, onSessionCreat
     const [geminiTempFileMode, setGeminiTempFileMode] = useState(false);
     const [claudeEffort, setClaudeEffort] = useState<ClaudeEffort>('');
     const [antigravityThinking, setAntigravityThinking] = useState<AntigravityThinking>(DEFAULT_ANTIGRAVITY_THINKING);
+    const [museEffort, setMuseEffort] = useState<MuseEffort>('');
     // 別モデル再生成用の Effort / Thinking。プロバイダ毎に最後に詳細指定した値を
     // グローバル設定へ保持し、未保持なら各プロバイダの一番低いレベルを使う。
     const [regenerateClaudeEffort, setRegenerateClaudeEffort] = useState<RegenerateClaudeEffort>(DEFAULT_REGENERATE_CLAUDE_EFFORT);
     const [regenerateAntigravityThinking, setRegenerateAntigravityThinking] = useState<AntigravityThinking>(DEFAULT_ANTIGRAVITY_THINKING);
+    // 未保持（空）なら、再生成するモデルの一番低い段階を使う。
+    const [regenerateMuseEffort, setRegenerateMuseEffort] = useState<MuseEffort>('');
     const [antigravityStreamGuardLimit, setAntigravityStreamGuardLimit] = useState(
         DEFAULT_ANTIGRAVITY_STREAM_GUARD_LIMIT
     );
@@ -277,14 +293,17 @@ export const useChat = ({ backendUrl, settings, currentSessionId, onSessionCreat
             setAntigravityThinking(normalizeAntigravityThinking(settings.antigravityChatThinking));
             setRegenerateClaudeEffort(normalizeRegenerateClaudeEffort(settings.regenerateClaudeEffort));
             setRegenerateAntigravityThinking(normalizeAntigravityThinking(settings.regenerateAntigravityThinking));
+            // 選べる段階はモデルごとに決まるため、読み込みでは形だけを整える（選択中モデルでの収め方は下の effect）。
+            setMuseEffort(cleanMuseEffort(settings.museChatEffort));
+            setRegenerateMuseEffort(cleanMuseEffort(settings.regenerateMuseEffort));
             setAntigravityStreamGuardLimit(
                 normalizeAntigravityStreamGuardLimit(settings.antigravityStreamGuardLimit)
             );
             const timeoutMinutes = normalizeChatResponseTimeoutMinutes(settings.chatResponseTimeoutMinutes);
             setResponseTimeoutMinutes(timeoutMinutes);
             responseTimeoutMinutesRef.current = timeoutMinutes;
-            const dp =settings.defaultProvider as ModelProvider | undefined;
-            if (dp === 'gemini' || dp === 'claude' || dp === 'antigravity' || dp === 'openai_compat') {
+            const dp = settings.defaultProvider;
+            if (isModelProvider(dp)) {
                 setSelectedModelProvider(dp);
                 if (dm[dp]) {
                     setSelectedModel(dm[dp]);
@@ -310,7 +329,13 @@ export const useChat = ({ backendUrl, settings, currentSessionId, onSessionCreat
         void updateGlobalSettings(backendUrl, { antigravityChatThinking: normalized });
     }, [backendUrl]);
 
-    // 選択中モデルで選べない Thinking レベル（3.1 Pro の Medium 等）は Low へ落とす。
+    const selectMuseEffort = useCallback((effort: MuseEffort) => {
+        const normalized = cleanMuseEffort(effort);
+        setMuseEffort(normalized);
+        void updateGlobalSettings(backendUrl, { museChatEffort: normalized });
+    }, [backendUrl]);
+
+    // 選択中モデルで選べない Thinking レベルは Low へ落とす。
     // 保存値は触らない（他モデルへ戻したときに元のレベルへ戻れるようにする）。
     useEffect(() => {
         const levels = antigravityThinkingLevelsOf(models.find(m => m.id === selectedModel));
@@ -318,6 +343,17 @@ export const useChat = ({ backendUrl, settings, currentSessionId, onSessionCreat
             setAntigravityThinking(normalizeAntigravityThinking(antigravityThinking, levels));
         }
     }, [models, selectedModel, antigravityThinking]);
+
+    // 選択中モデルで選べない推論の深さは空（CLI 既定）へ落とす。
+    // 保存値は触らない（他モデルへ戻したときに元の深さへ戻れるようにする）。
+    useEffect(() => {
+        const target = models.find(m => m.id === selectedModel);
+        if (!target || modelProviderOf(target) !== 'muse' || museEffort === '') return;
+        const normalized = normalizeMuseEffort(museEffort, museEffortsOf(target));
+        if (normalized !== museEffort) {
+            setMuseEffort(normalized);
+        }
+    }, [models, selectedModel, museEffort]);
 
     const selectAntigravityStreamGuardLimit = useCallback((limit: number) => {
         const normalized = normalizeAntigravityStreamGuardLimit(limit);
@@ -508,9 +544,11 @@ export const useChat = ({ backendUrl, settings, currentSessionId, onSessionCreat
                                 // ローカル追加を行わず、正本を即時反映して二重表示を防ぐ。
                                 await loadHistory(finalSessionId);
                             } else {
+                                // 正本（履歴）と同じく文言キーのまま持つ。表示時に resolvePersistedChatMessage が
+                                // 表示言語へ解決し、未サインイン等の判定にもキーをそのまま使える。
                                 setMessages(prev => [...prev, {
                                     role: 'agent',
-                                    content: localizedError,
+                                    content: error,
                                     model: res.data.model || selectedModel,
                                     errorType,
                                 }]);
@@ -618,6 +656,7 @@ export const useChat = ({ backendUrl, settings, currentSessionId, onSessionCreat
                 geminiTempFileMode,
                 claudeEffort,
                 antigravityThinking,
+                museEffort,
                 antigravityMaxStreamCalls: antigravityStreamGuardLimit,
                 responseTimeoutMinutes,
                 enableResponseBackup: settings.enableResponseBackup,
@@ -718,6 +757,15 @@ export const useChat = ({ backendUrl, settings, currentSessionId, onSessionCreat
         const provider = target ? modelProviderOf(target) : getModelProvider(trimmed);
         let effort: ClaudeEffort = regenerateClaudeEffort;
         let thinking: AntigravityThinking = regenerateAntigravityThinking;
+        // そのモデルで選べる段階に収める（未保持・段階に無いときは一番低い段階）。
+        const museEfforts = museEffortsOf(target);
+        let museEffortValue: MuseEffort = normalizeRegenerateMuseEffort(regenerateMuseEffort, museEfforts);
+        if (provider === 'muse' && options?.museEffort !== undefined) {
+            const normalized = normalizeRegenerateMuseEffort(options.museEffort, museEfforts);
+            museEffortValue = normalized;
+            setRegenerateMuseEffort(normalized);
+            void updateGlobalSettings(backendUrl, { regenerateMuseEffort: normalized });
+        }
         if (provider === 'claude' && options?.claudeEffort !== undefined) {
             const normalized = normalizeRegenerateClaudeEffort(options.claudeEffort);
             effort = normalized;
@@ -735,7 +783,7 @@ export const useChat = ({ backendUrl, settings, currentSessionId, onSessionCreat
         if (levels.length > 0) {
             thinking = normalizeAntigravityThinking(thinking, levels);
         }
-        await submitRegenerate(currentSessionId, trimmed, { claudeEffort: effort, antigravityThinking: thinking });
+        await submitRegenerate(currentSessionId, trimmed, { claudeEffort: effort, antigravityThinking: thinking, museEffort: museEffortValue });
     };
 
     // 再生成ジョブの投入。overrideModel が空なら前回モデル（サーバ側で補完）を使う。
@@ -743,7 +791,7 @@ export const useChat = ({ backendUrl, settings, currentSessionId, onSessionCreat
     const submitRegenerate = async (
         sessionId: string,
         overrideModel?: string,
-        overrides?: { claudeEffort: ClaudeEffort; antigravityThinking: AntigravityThinking },
+        overrides?: { claudeEffort: ClaudeEffort; antigravityThinking: AntigravityThinking; museEffort: MuseEffort },
     ) => {
         try {
             const res = await axios.post(`${backendUrl}/api/regenerate`, {
@@ -755,6 +803,7 @@ export const useChat = ({ backendUrl, settings, currentSessionId, onSessionCreat
                 geminiTempFileMode,
                 claudeEffort: overrides?.claudeEffort ?? claudeEffort,
                 antigravityThinking: overrides?.antigravityThinking ?? antigravityThinking,
+                museEffort: overrides?.museEffort ?? museEffort,
                 antigravityMaxStreamCalls: antigravityStreamGuardLimit,
                 responseTimeoutMinutes,
                 enableResponseBackup: settings.enableResponseBackup,
@@ -830,6 +879,8 @@ export const useChat = ({ backendUrl, settings, currentSessionId, onSessionCreat
         selectClaudeEffort,
         antigravityThinking,
         selectAntigravityThinking,
+        museEffort,
+        selectMuseEffort,
         antigravityStreamGuardLimit,
         selectAntigravityStreamGuardLimit,
         responseTimeoutMinutes,
@@ -845,6 +896,7 @@ export const useChat = ({ backendUrl, settings, currentSessionId, onSessionCreat
         handleRegenerateWithModel,
         regenerateClaudeEffort,
         regenerateAntigravityThinking,
+        regenerateMuseEffort,
         handleSaveEdit,
         pollJobStatus, // ポーリング関数をエクスポート
         loadHistory // 履歴読み込み関数もエクスポート（ジョブ完了後に使用）

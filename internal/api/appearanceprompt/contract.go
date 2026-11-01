@@ -28,6 +28,7 @@ type submitRequest struct {
 	Model                   string `json:"model"`
 	ClaudeEffort            string `json:"claudeEffort"`
 	AntigravityThinking     string `json:"antigravityThinking"`
+	MuseEffort              string `json:"museEffort"`
 	TimeoutMinutes          int    `json:"timeoutMinutes"`
 	Locale                  string `json:"locale"`
 	CurrentCharacterPrompt  string `json:"currentCharacterPrompt"`

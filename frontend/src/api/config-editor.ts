@@ -56,6 +56,7 @@ export interface ProviderInstruction {
     label: string;
     file: string;   // 実ファイル名（AGENTS.md 等。表示用）
     exists: boolean;
+    hasDefault: boolean; // 同梱デフォルトへ戻せるか
 }
 
 export async function listProviderInstructions(backendUrl: string): Promise<ProviderInstruction[]> {
@@ -70,6 +71,12 @@ export async function getProviderInstruction(backendUrl: string, id: string): Pr
 
 export async function saveProviderInstruction(backendUrl: string, id: string, content: string): Promise<void> {
     await axios.post(`${backendUrl}/api/config-editor/provider-instruction/${id}`, { content });
+}
+
+// resetProviderInstruction は指示ファイルを同梱デフォルトの内容へ上書きし、復元後の本文を返す。
+export async function resetProviderInstruction(backendUrl: string, id: string): Promise<string> {
+    const res = await axios.post(`${backendUrl}/api/config-editor/provider-instruction/${id}/reset`);
+    return res.data.content;
 }
 
 // ---- タグ判定指示ファイル（固定ファイル。supporter tier ゲート付き） ----

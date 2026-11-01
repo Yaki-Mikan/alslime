@@ -14,6 +14,7 @@ export interface AppearancePromptSubmitRequest {
     model: string;
     claudeEffort?: string;
     antigravityThinking?: string;
+    museEffort?: string;
     timeoutMinutes?: number;
     locale?: string;
     /** 画面のキャラクタープロンプト欄の現在値（未保存分を含む） */

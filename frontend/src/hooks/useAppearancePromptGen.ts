@@ -37,6 +37,7 @@ export interface AppearancePromptOptions {
     model: string;
     claudeEffort?: string;
     antigravityThinking?: string;
+    museEffort?: string;
     timeoutMinutes?: number;
     locale?: string;
 }
@@ -181,6 +182,7 @@ export function useAppearancePromptGen(backendUrl: string): AppearancePromptHand
                     model: options.model,
                     claudeEffort: options.claudeEffort,
                     antigravityThinking: options.antigravityThinking,
+                    museEffort: options.museEffort,
                     timeoutMinutes: options.timeoutMinutes,
                     locale: options.locale,
                     currentCharacterPrompt: current.characterPrompt,

@@ -18,7 +18,7 @@ import (
 // NativeSessionSweeper は削除されたセッションのネイティブ履歴を即時掃除する境界。
 // housekeeping.Sweeper が満たす（具象への依存を避けるためインターフェースで受ける）。
 type NativeSessionSweeper interface {
-	SweepSessionNatives(geminiID, claudeID, antigravityID string)
+	SweepSessionNatives(geminiID, claudeID, antigravityID, museID string)
 }
 
 // SidecarRemover は Antigravity sidecar を削除する境界。
@@ -31,6 +31,11 @@ type TTSAudioRemover interface {
 	DeleteSession(sessionID string) error
 }
 
+// ImageAnalysisRemover は画像生成の AI 分析結果の保持を削除する境界（セッション削除連動）。
+type ImageAnalysisRemover interface {
+	DeleteSession(sessionID string) error
+}
+
 // Deps は session API の依存。
 type Deps struct {
 	Sessions      *sessiondom.Service
@@ -38,6 +43,7 @@ type Deps struct {
 	NativeSweeper NativeSessionSweeper // nil 可（ネイティブ掃除なし）
 	Sidecars      SidecarRemover       // nil 可（sidecar 削除なし）
 	TTSAudio      TTSAudioRemover      // nil 可（生成音声の連動削除なし）
+	ImageAnalysis ImageAnalysisRemover // nil 可（AI 分析結果の保持の連動削除なし）
 	// RegisteredTempCharacters は登録済みキャラクターの「一時キャラ ID → 設定ファイルのパス」を返す。
 	// セッション復元時に一時キャラクターを照合し、登録済みへ書き換えるために使う。nil 可（照合なし）。
 	RegisteredTempCharacters func() map[string]string
@@ -261,8 +267,8 @@ func handleDelete(deps Deps) http.HandlerFunc {
 		}
 		// 中間ファイル正本が消えた＝ネイティブは再生成元を失うため、即時連動掃除する。
 		if deps.NativeSweeper != nil {
-			geminiID, claudeID, antigravityID := nativeBindingIDs(deleted)
-			deps.NativeSweeper.SweepSessionNatives(geminiID, claudeID, antigravityID)
+			geminiID, claudeID, antigravityID, museID := nativeBindingIDs(deleted)
+			deps.NativeSweeper.SweepSessionNatives(geminiID, claudeID, antigravityID, museID)
 		}
 		// Antigravity sidecar も連動削除（存在しなければ無視）。
 		if deps.Sidecars != nil {
@@ -272,13 +278,17 @@ func handleDelete(deps Deps) http.HandlerFunc {
 		if deps.TTSAudio != nil {
 			_ = deps.TTSAudio.DeleteSession(sessionID)
 		}
+		// 画像生成の AI 分析結果の保持も連動削除（存在しなければ無視）。
+		if deps.ImageAnalysis != nil {
+			_ = deps.ImageAnalysis.DeleteSession(sessionID)
+		}
 		writeJSON(w, simpleSuccessResponse{Success: true})
 	}
 }
 
 // nativeBindingIDs は削除セッションの各 provider ネイティブセッションIDを取り出す。
 // binding が無いものは空文字（掃除側でスキップされる）。
-func nativeBindingIDs(session sessiondom.UnifiedSession) (gemini, claude, antigravity string) {
+func nativeBindingIDs(session sessiondom.UnifiedSession) (gemini, claude, antigravity, muse string) {
 	if b := session.Bindings.Gemini; b != nil {
 		gemini = b.NativeSessionID
 	}
@@ -288,7 +298,10 @@ func nativeBindingIDs(session sessiondom.UnifiedSession) (gemini, claude, antigr
 	if b := session.Bindings.Antigravity; b != nil {
 		antigravity = b.NativeSessionID
 	}
-	return gemini, claude, antigravity
+	if b := session.Bindings.Muse; b != nil {
+		muse = b.NativeSessionID
+	}
+	return gemini, claude, antigravity, muse
 }
 
 func handleHistory(deps Deps) http.HandlerFunc {

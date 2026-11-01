@@ -10,21 +10,19 @@ import { fetchJobs, cancelJob, type Job, type JobsResponse } from '../api/jobs';
 import { BACKEND_URL } from '../api/base-url';
 import { resolveBackendError, resolveMessage, type I18NCatalog } from '../api/i18n';
 import { COMMON_I18N_KEYS, COMMON_TEXT_FALLBACK_JA, JOBS_I18N_KEYS, JOBS_TEXT_FALLBACK_JA } from '../constants/i18n';
-import { openAICompatLabel } from '../constants/providers';
+import { CLI_PROVIDER_LABELS, MODEL_PROVIDERS, openAICompatLabel, providerRecord } from '../constants/providers';
 
 const KIND_LABEL: Record<string, string> = {
-    gemini: 'Gemini',
-    claude: 'Claude',
-    antigravity: 'Antigravity',
+    ...CLI_PROVIDER_LABELS,
     comfyui: 'ComfyUI',
 };
 
+const KIND_COLOR_ACCENT = 'text-accent bg-accent-soft border-line-strong';
+
+// AI の種別は正本の並びから作る。API（OpenAI互換）だけ色を変える
 const KIND_COLOR: Record<string, string> = {
-    gemini: 'text-accent bg-accent-soft border-line-strong',
-    claude: 'text-accent bg-accent-soft border-line-strong',
-    antigravity: 'text-accent bg-accent-soft border-line-strong',
-    openai_compat: 'text-ok bg-ok/10 border-line-strong',
-    comfyui: 'text-accent bg-accent-soft border-line-strong',
+    ...providerRecord(MODEL_PROVIDERS, p => (p === 'openai_compat' ? 'text-ok bg-ok/10 border-line-strong' : KIND_COLOR_ACCENT)),
+    comfyui: KIND_COLOR_ACCENT,
 };
 
 function elapsed(job: Job): string {

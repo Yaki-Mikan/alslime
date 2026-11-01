@@ -8,6 +8,7 @@ import {
     updateServerSettings,
     type CLICheckResult,
     type CLIKey,
+    type CLIPaths,
     type ServerSettings,
 } from '../../../api/server-settings';
 import { fetchUpdateCheck, fetchUpdateSettings, saveUpdateSettings, type AppUpdateInfo, type ModuleUpdateEntry } from '../../../api/update';
@@ -24,6 +25,7 @@ import {
 import type { Settings } from '../../../types/Settings';
 import { Button, SettingRow, TextField, Toggle } from '../../ui';
 import { SystemDiagnosticsModal } from '../../SystemDiagnosticsModal';
+import { CLI_PATH_LABEL_KEYS, CLI_PROVIDERS, providerRecord } from '../../../constants/providers';
 import { UpdateModal } from '../../UpdateModal';
 import { SettingsGroup } from './parts';
 import { changed, useSettingsDraft, type SectionCommonProps, type SectionHandle } from './sectionTypes';
@@ -42,11 +44,11 @@ interface ServerDraft {
     port: string;
 }
 
-const CLI_KEYS: { key: CLIKey; label: string }[] = [
-    { key: 'gemini', label: SETTINGS_I18N_KEYS.cliPathsGeminiLabel },
-    { key: 'claude', label: SETTINGS_I18N_KEYS.cliPathsClaudeLabel },
-    { key: 'antigravity', label: SETTINGS_I18N_KEYS.cliPathsAntigravityLabel },
-];
+// 行の並びと名前は constants/providers.ts の正本から作る
+const CLI_KEYS: { key: CLIKey; label: string }[] = (CLI_PROVIDERS as CLIKey[]).map(key => ({ key, label: CLI_PATH_LABEL_KEYS[key] ?? key }));
+
+/** 全 CLI の欄を空で持つ値（入力のたびに欠けた欄を補うため） */
+const EMPTY_CLI_PATHS = providerRecord(CLI_PROVIDERS as CLIKey[], () => '') as CLIPaths;
 
 /** 疎通確認の表示状態。確認中・通信失敗・サーバーが返した結果のいずれか。 */
 type CLICheckState = 'checking' | 'requestFailed' | CLICheckResult;
@@ -247,12 +249,7 @@ export const SystemSection = React.forwardRef<SectionHandle, SystemSectionProps>
                                         // 入力が変わったら、前の値で確かめた結果は消す
                                         setCliChecks(prev => ({ ...prev, [key]: undefined }));
                                         updateServer({
-                                            cliPaths: {
-                                                gemini: server.settings.cliPaths?.gemini ?? '',
-                                                claude: server.settings.cliPaths?.claude ?? '',
-                                                antigravity: server.settings.cliPaths?.antigravity ?? '',
-                                                [key]: e.target.value,
-                                            },
+                                            cliPaths: { ...EMPTY_CLI_PATHS, ...server.settings.cliPaths, [key]: e.target.value },
                                         });
                                     }}
                                 />

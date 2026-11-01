@@ -18,6 +18,7 @@ const (
 	CLIGemini      = "gemini"
 	CLIClaude      = "claude"
 	CLIAntigravity = "antigravity"
+	CLIMuse        = "muse"
 )
 
 // ErrUnknownCLI は未知の CLI 識別子を渡された場合に返す。
@@ -25,6 +26,7 @@ var ErrUnknownCLI = errors.New("unknown CLI")
 
 // Resolve は configuredPath を設定パスとみなし、実行時と同じ規則で cli の起動パスを解決する。
 // configuredPath が空なら既定の探索候補を探す。
+// Muse だけは configuredPath をインストール先のフォルダーとして扱う（resolveMuse）。
 func Resolve(cli, configuredPath string) (string, error) {
 	var fallbacks []string
 	switch cli {
@@ -34,6 +36,8 @@ func Resolve(cli, configuredPath string) (string, error) {
 		fallbacks = claudeFallbacks()
 	case CLIAntigravity:
 		fallbacks = antigravityFallbacks()
+	case CLIMuse:
+		return resolveMuse(configuredPath)
 	default:
 		return "", ErrUnknownCLI
 	}
@@ -74,6 +78,13 @@ type CheckResult struct {
 // Check は configuredPath（保存前の入力値でよい）で cli を解決し、--version を実行して
 // 起動できるかを確かめる。未知の cli だけを error で返し、確認の成否は結果の Status で返す。
 func Check(ctx context.Context, cli, configuredPath string) (CheckResult, error) {
+	return CheckWithEnv(ctx, cli, configuredPath, nil)
+}
+
+// CheckWithEnv は Check に、起動へ足す環境変数を渡せるようにしたもの。
+// Muse Code は専用フォルダーを指す環境変数（設定・資格情報・会話ログの置き場所）を、
+// 本番の起動と同じく --version の確認にも付けて、読み込み先を揃える。
+func CheckWithEnv(ctx context.Context, cli, configuredPath string, extraEnv []string) (CheckResult, error) {
 	path, err := Resolve(cli, configuredPath)
 	switch {
 	case errors.Is(err, ErrUnknownCLI):
@@ -89,7 +100,7 @@ func Check(ctx context.Context, cli, configuredPath string) (CheckResult, error)
 	defer cancel()
 	command := exec.CommandContext(ctx, path, "--version")
 	// 確認のためだけにブラウザでのログインを始めさせない。
-	command.Env = append(os.Environ(), "NO_BROWSER=1")
+	command.Env = append(append(os.Environ(), extraEnv...), "NO_BROWSER=1")
 	var stdout strings.Builder
 	command.Stdout = &stdout
 	runErr := process.RunCommandContext(ctx, command)

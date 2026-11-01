@@ -19,8 +19,11 @@ import {
 } from '../../../constants/antigravity';
 import type { Model, ModelProvider } from '../../../hooks/useChat';
 import { modelProviderOf } from '../../../hooks/useChat';
+import { CLI_PROVIDERS } from '../../../constants/providers';
+import { cliFound as cliFoundIn } from '../../common/modelSelection';
 
-export const CONFIG_GEN_PROVIDERS: ModelProvider[] = ['antigravity', 'claude', 'gemini'];
+/** 設定自動生成で選べる AI（実行ファイルを持つもの。並びの正本は constants/providers.ts） */
+export const CONFIG_GEN_PROVIDERS: ModelProvider[] = CLI_PROVIDERS;
 export const DEFAULT_CONFIG_GEN_TIMEOUT_MINUTES = 20;
 
 export interface PingRecord {
@@ -80,11 +83,8 @@ export const useConfigGenAi = (backendUrl: string, active: boolean, onSavedLoade
         });
     }, [active, backendUrl]);
 
-    // CLI が見つかるか（状態が取れないときは絞らない）
-    const cliFound = (p: ModelProvider): boolean => {
-        const entry = cliStatus.find(c => c.id === p);
-        return entry ? entry.status === 'ok' : true;
-    };
+    // CLI が見つかるか（状態が取れないときは絞らない。規則は modelSelection と共通）
+    const cliFound = (p: ModelProvider): boolean => cliFoundIn(cliStatus, p);
     const providerModels = useMemo(() => models.filter(m => modelProviderOf(m) === provider), [models, provider]);
     useEffect(() => {
         if (providerModels.length > 0 && !providerModels.some(m => m.id === model)) {
@@ -135,6 +135,7 @@ export const useConfigGenAi = (backendUrl: string, active: boolean, onSavedLoade
         model,
         claudeEffort: provider === 'claude' ? effort : undefined,
         antigravityThinking: provider === 'antigravity' ? antigravityThinking : undefined,
+        museEffort: provider === 'muse' ? effort : undefined,
         timeoutMinutes,
     });
 

@@ -6,6 +6,7 @@
  * - 送信ボタン
  * - ストップボタン（生成中）
  * - 使う AI とモデルの札（押すと選択欄を並べた小さな窓が開く）
+ * - 札の横に、選んでいる AI の 5 時間制限の残り（Claude・Antigravity のとき）
  */
 
 import React, { useRef, useEffect, useState } from 'react';
@@ -14,6 +15,8 @@ import { KeyboardSafeSelect } from '../common/KeyboardSafeSelect';
 import { keepFocusOnPointerDown } from '../../lib/pointer';
 import { visibleViewportBounds } from '../../lib/viewport';
 import type { Model, ModelProvider } from '../../hooks/useChat';
+import type { AIUsageResult } from '../../api/system';
+import { AIUsageBadge } from './AIUsageBadge';
 import { modelProviderOf } from '../../hooks/useChat';
 import { formatPair, resolveMessage, type I18NCatalog } from '../../api/i18n';
 import {
@@ -21,8 +24,11 @@ import {
     CHAT_INPUT_I18N_KEYS,
     CHAT_INPUT_TEXT_FALLBACK_JA,
     CLAUDE_EFFORT_I18N_KEY_BY_VALUE,
+    MUSE_EFFORT_I18N_KEY_BY_VALUE,
 } from '../../constants/i18n';
 import { CLAUDE_EFFORT_VALUES, type ClaudeEffort } from '../../constants/claude';
+import { museEffortOptions, museEffortsOf, type MuseEffort } from '../../constants/muse';
+import { providerOptions as buildProviderOptions } from '../../constants/providers';
 import { CHAT_SEND_KEYS, DEFAULT_CHAT_SEND_KEY, type ChatSendKey } from '../../types/Settings';
 import {
     MIN_ANTIGRAVITY_STREAM_GUARD_LIMIT,
@@ -78,6 +84,8 @@ interface MessageInputProps {
     onSelectClaudeEffort: (effort: ClaudeEffort) => void;
     antigravityThinking: AntigravityThinking;
     onSelectAntigravityThinking: (thinking: AntigravityThinking) => void;
+    museEffort: MuseEffort;
+    onSelectMuseEffort: (effort: MuseEffort) => void;
     antigravityStreamGuardLimit: number;
     onSelectAntigravityStreamGuardLimit: (limit: number) => void;
     /** 会話の応答を待つ時間（分） */
@@ -94,6 +102,8 @@ interface MessageInputProps {
     chatSendKey?: ChatSendKey;
     /** モデル選択UIを重ねてはならない上側の要素（チャット見出し） */
     modelPickerTopBoundaryRef?: React.RefObject<HTMLElement | null>;
+    /** 札の横に出す、選んでいる AI の 5 時間制限の残り（取得は親が行う） */
+    aiUsage?: AIUsageResult | null;
 
 }
 
@@ -123,6 +133,8 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     onSelectClaudeEffort,
     antigravityThinking,
     onSelectAntigravityThinking,
+    museEffort,
+    onSelectMuseEffort,
     antigravityStreamGuardLimit,
     onSelectAntigravityStreamGuardLimit,
     responseTimeoutMinutes,
@@ -135,6 +147,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     allowEmptySend = false,
     chatSendKey = DEFAULT_CHAT_SEND_KEY,
     modelPickerTopBoundaryRef,
+    aiUsage = null,
 }) => {
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const pickerRef = useRef<HTMLDivElement>(null);
@@ -163,14 +176,14 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     const antigravityThinkingLevels = selectedModelProvider === 'antigravity'
         ? antigravityThinkingLevelsOf(visibleModels.find(m => m.id === selectedModel))
         : [];
+    // Muse Code の推論の深さの選択肢も選択中モデルの efforts（サーバ正本）から出す。
+    const museEfforts = selectedModelProvider === 'muse'
+        ? museEffortsOf(visibleModels.find(m => m.id === selectedModel))
+        : [];
     const t = (key: string) => resolveMessage(uiCatalog, key, CHAT_INPUT_TEXT_FALLBACK_JA[key] || key);
 
-    const providerOptions = [
-        { value: 'antigravity', label: 'Antigravity' },
-        { value: 'claude', label: 'Claude' },
-        { value: 'gemini', label: 'Gemini' },
-        { value: 'openai_compat', label: t(CHAT_INPUT_I18N_KEYS.providerOpenAICompat) },
-    ];
+    // 使う AI の選択肢（並びと表示名の正本は constants/providers.ts）
+    const providerOptions = buildProviderOptions(uiCatalog);
     const modelOptions = modelChoices.map(m => ({
         value: m.id,
         label: selectedModelProvider === 'openai_compat' ? apiRemoteModelLabel(m) : m.description,
@@ -403,6 +416,23 @@ export const MessageInput: React.FC<MessageInputProps> = ({
                                         </PickerRow>
                                     )}
 
+                                    {selectedModelProvider === 'muse' && (
+                                        <PickerRow label={t(CHAT_INPUT_I18N_KEYS.museEffort)}>
+                                            <KeyboardSafeSelect
+                                                value={museEffort}
+                                                onChange={(value) => onSelectMuseEffort(value as MuseEffort)}
+                                                options={museEffortOptions(museEfforts).map((effort) => {
+                                                    // 訳語の無い段階（本体の更新で増えたもの）は値をそのまま出す
+                                                    const key = MUSE_EFFORT_I18N_KEY_BY_VALUE[effort];
+                                                    return { value: effort, label: key ? t(key) : effort };
+                                                })}
+                                                ariaLabel={t(CHAT_INPUT_I18N_KEYS.museEffort)}
+                                                className="w-full"
+                                                topBoundaryRef={modelPickerTopBoundaryRef}
+                                            />
+                                        </PickerRow>
+                                    )}
+
                                     {selectedModelProvider === 'antigravity' && antigravityThinkingLevels.length > 0 && (
                                         <PickerRow label={t(CHAT_INPUT_I18N_KEYS.antigravityThinking)}>
                                             <KeyboardSafeSelect
@@ -477,6 +507,13 @@ export const MessageInput: React.FC<MessageInputProps> = ({
                                 </div>
                             )}
                         </div>
+
+                        <AIUsageBadge
+                            usage={aiUsage}
+                            provider={selectedModelProvider}
+                            modelId={selectedModel}
+                            uiCatalog={uiCatalog}
+                        />
 
                         <div className="flex-1" />
 

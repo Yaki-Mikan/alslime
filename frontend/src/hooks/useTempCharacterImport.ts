@@ -34,6 +34,7 @@ export interface TempImportOptions {
     model: string;
     claudeEffort?: string;
     antigravityThinking?: string;
+    museEffort?: string;
     timeoutMinutes?: number;
     locale?: string;
     /** AI 用の設定ファイルテンプレート名（manualTemplate と排他） */
@@ -171,6 +172,7 @@ export function useTempCharacterImport(
                 model: options.model,
                 claudeEffort: options.claudeEffort,
                 antigravityThinking: options.antigravityThinking,
+                museEffort: options.museEffort,
                 timeoutMinutes: options.timeoutMinutes,
                 locale: options.locale,
             });

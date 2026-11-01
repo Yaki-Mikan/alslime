@@ -74,6 +74,7 @@ type fromSessionRequest struct {
 	Model               string `json:"model,omitempty"`
 	ClaudeEffort        string `json:"claudeEffort,omitempty"`
 	AntigravityThinking string `json:"antigravityThinking,omitempty"`
+	MuseEffort          string `json:"museEffort,omitempty"`
 	TimeoutMinutes      int    `json:"timeoutMinutes,omitempty"`
 	Locale              string `json:"locale,omitempty"`
 }
@@ -119,6 +120,7 @@ func handleFromSession(deps Deps) http.HandlerFunc {
 			Model:               strings.TrimSpace(req.Model),
 			ClaudeEffort:        strings.TrimSpace(req.ClaudeEffort),
 			AntigravityThinking: strings.TrimSpace(req.AntigravityThinking),
+			MuseEffort:          strings.TrimSpace(req.MuseEffort),
 			TimeoutMinutes:      req.TimeoutMinutes,
 			Locale:              strings.TrimSpace(req.Locale),
 			SessionID:           sessionID,
@@ -141,6 +143,7 @@ type submitRequest struct {
 	Model               string `json:"model,omitempty"`
 	ClaudeEffort        string `json:"claudeEffort,omitempty"`
 	AntigravityThinking string `json:"antigravityThinking,omitempty"`
+	MuseEffort          string `json:"museEffort,omitempty"`
 	TimeoutMinutes      int    `json:"timeoutMinutes,omitempty"`
 	Locale              string `json:"locale,omitempty"`
 	Notes               string `json:"notes,omitempty"`
@@ -270,6 +273,7 @@ func handleSubmit(deps Deps) http.HandlerFunc {
 			Model:               strings.TrimSpace(req.Model),
 			ClaudeEffort:        strings.TrimSpace(req.ClaudeEffort),
 			AntigravityThinking: strings.TrimSpace(req.AntigravityThinking),
+			MuseEffort:          strings.TrimSpace(req.MuseEffort),
 			TimeoutMinutes:      req.TimeoutMinutes,
 			Locale:              strings.TrimSpace(req.Locale),
 			Notes:               req.Notes,
@@ -566,6 +570,7 @@ type dialogSendRequest struct {
 	Model               string `json:"model,omitempty"`
 	ClaudeEffort        string `json:"claudeEffort,omitempty"`
 	AntigravityThinking string `json:"antigravityThinking,omitempty"`
+	MuseEffort          string `json:"museEffort,omitempty"`
 	TimeoutMinutes      int    `json:"timeoutMinutes,omitempty"`
 	Locale              string `json:"locale,omitempty"`
 	// SettingTemplate は使う設定ファイルテンプレート名（空なら既定）。
@@ -776,6 +781,7 @@ func handleDialogSend(deps Deps) http.HandlerFunc {
 			Model:               strings.TrimSpace(req.Model),
 			ClaudeEffort:        strings.TrimSpace(req.ClaudeEffort),
 			AntigravityThinking: strings.TrimSpace(req.AntigravityThinking),
+			MuseEffort:          strings.TrimSpace(req.MuseEffort),
 			TimeoutMinutes:      req.TimeoutMinutes,
 			Locale:              strings.TrimSpace(req.Locale),
 			EditorContent:       req.EditorContent,

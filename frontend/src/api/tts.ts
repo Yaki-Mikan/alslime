@@ -27,6 +27,8 @@ export interface TTSConfig {
     speed: number;
     cfgScaleCaption: number;
     cfgScaleSpeaker: number;
+    // 生成のステップ数（1〜100）。少ないほど速く軽いが音質は落ちる
+    numSteps: number;
     chunkSilenceSeconds: number;
     // 通し再生で TURN 同士・応答同士の切れ目に空ける間（秒。再生側で待つ）。
     turnGapSeconds: number;
@@ -36,11 +38,15 @@ export interface TTSConfig {
     sequentialPlayback: boolean;
     saveMergedAudio: boolean;
     volume: number;
+    // 同じ PC に置いた Irodori-TTS 本体の置き場所。空なら既定（irodoriServerDirDefault）
+    irodoriServerDir: string;
+    // 既定の置き場所（応答だけ。保存には送らない）
+    irodoriServerDirDefault?: string;
 }
 
 // TTSConfigUpdate は POST /api/tts/config の送信形。
 // apiKey は「非空なら更新・空なら既存維持」。明示的に消すときだけ clearApiKey を使う。
-export interface TTSConfigUpdate extends Omit<TTSConfig, 'apiKeySet'> {
+export interface TTSConfigUpdate extends Omit<TTSConfig, 'apiKeySet' | 'irodoriServerDirDefault'> {
     apiKey?: string;
     clearApiKey?: boolean;
 }
@@ -53,6 +59,10 @@ export interface TTSConnectionTestResult {
     health?: unknown;
     models?: unknown;
     voices?: unknown;
+    // 接続先がモデルの一覧・ダウンロード・削除に対応しているか（AlSlime 用サーバー）
+    runtimeApi?: boolean;
+    // ダウンロード済みのモデル数。対応サーバーで一覧を取れなかったときは -1
+    downloadedModels?: number;
 }
 
 // ===== 設定 =====
@@ -65,6 +75,32 @@ export async function getTTSConfig(backendUrl: string): Promise<TTSConfig> {
 export async function saveTTSConfig(backendUrl: string, config: TTSConfigUpdate): Promise<{ success: boolean; error?: string }> {
     const res = await axios.post(`${backendUrl}/api/tts/config`, config);
     return res.data;
+}
+
+// ===== 読み仮名辞書 =====
+
+// ReadingDictionaryEntry は辞書の1件。読み上げのとき key を reading へ置き換えて送る。
+export interface ReadingDictionaryEntry {
+    key: string;
+    reading: string;
+}
+
+// 読み仮名辞書の API はどれも辞書全体（追加した順）を返す。画面はそれで一覧を置き換える。
+export async function fetchReadingDictionary(backendUrl: string): Promise<ReadingDictionaryEntry[]> {
+    const res = await axios.get<{ entries: ReadingDictionaryEntry[] }>(`${backendUrl}/api/tts/reading-dictionary`);
+    return res.data.entries ?? [];
+}
+
+// addReadingDictionaryEntry は1件を追加する。同じキーがあれば読み仮名だけを置き換える。
+export async function addReadingDictionaryEntry(backendUrl: string, key: string, reading: string): Promise<ReadingDictionaryEntry[]> {
+    const res = await axios.post<{ entries: ReadingDictionaryEntry[] }>(`${backendUrl}/api/tts/reading-dictionary/entries`, { key, reading });
+    return res.data.entries ?? [];
+}
+
+// deleteReadingDictionaryEntries は指定したキーを消す（1件も一括も同じ）。
+export async function deleteReadingDictionaryEntries(backendUrl: string, keys: string[]): Promise<ReadingDictionaryEntry[]> {
+    const res = await axios.post<{ entries: ReadingDictionaryEntry[] }>(`${backendUrl}/api/tts/reading-dictionary/delete`, { keys });
+    return res.data.entries ?? [];
 }
 
 // ===== 接続確認 =====
@@ -248,6 +284,13 @@ export async function getTTSEmojiList(backendUrl: string): Promise<string[]> {
 export interface TTSRuntimeModel {
     checkpoint: string;
     name: string;
+    // 以下は AlSlime 用サーバーの一覧だけが返す（古い形では undefined）
+    // おおよその容量（GB）。手動指定のモデルは null
+    approx_size_gb?: number | null;
+    downloaded?: boolean;
+    loaded?: boolean;
+    // 一覧に無いモデル（ローカルパスや手で指定したリポジトリ）
+    custom?: boolean;
 }
 
 // TTSRuntimeState は GET /v1/runtime/models の runtime ブロック（現在のモデル状態）。
@@ -258,17 +301,124 @@ export interface TTSRuntimeState {
     checkpoint_path?: string;
 }
 
+// TTSModelDownloadState はモデルのダウンロードの進み具合（サーバーは最後の結果を次の開始まで残す）。
+export interface TTSModelDownloadState {
+    active: boolean;
+    checkpoint?: string | null;
+    phase: 'idle' | 'codec' | 'model' | 'done' | 'error';
+    downloaded_bytes: number;
+    total_bytes: number;
+    // 合計がまだ分からない間は null
+    percent?: number | null;
+    error?: string | null;
+}
+
+export interface TTSRuntimeCodecState {
+    repo: string;
+    approx_size_gb: number;
+    downloaded: boolean;
+}
+
 export interface TTSRuntimeModelsResult {
     models: TTSRuntimeModel[];
     runtime: TTSRuntimeState;
+    // 以下は AlSlime 用サーバーだけが返す
+    codec?: TTSRuntimeCodecState;
+    downloadedCount?: number;
+    download?: TTSModelDownloadState;
+}
+
+function toRuntimeModelsResult(data: Record<string, unknown> | undefined): TTSRuntimeModelsResult {
+    return {
+        models: (data?.data ?? []) as TTSRuntimeModel[],
+        runtime: (data?.runtime ?? {}) as TTSRuntimeState,
+        codec: data?.codec as TTSRuntimeCodecState | undefined,
+        downloadedCount: typeof data?.downloaded_count === 'number' ? data.downloaded_count : undefined,
+        download: data?.download as TTSModelDownloadState | undefined,
+    };
 }
 
 export async function fetchTTSRuntimeModels(backendUrl: string): Promise<TTSRuntimeModelsResult> {
     const res = await axios.get(`${backendUrl}/api/tts/proxy/v1/runtime/models`);
-    return {
-        models: (res.data?.data ?? []) as TTSRuntimeModel[],
-        runtime: (res.data?.runtime ?? {}) as TTSRuntimeState,
-    };
+    return toRuntimeModelsResult(res.data);
+}
+
+// startTTSModelDownload は一覧のモデルのダウンロードを始める。status は started（開始）か already_downloaded（済み）。
+export async function startTTSModelDownload(backendUrl: string, checkpoint: string): Promise<{ status: 'started' | 'already_downloaded'; download: TTSModelDownloadState }> {
+    const res = await axios.post(`${backendUrl}/api/tts/proxy/v1/runtime/models/download`, { checkpoint });
+    return res.data;
+}
+
+export async function fetchTTSModelDownloadStatus(backendUrl: string): Promise<TTSModelDownloadState> {
+    const res = await axios.get(`${backendUrl}/api/tts/proxy/v1/runtime/models/download/status`);
+    return res.data as TTSModelDownloadState;
+}
+
+// deleteTTSModel は保存場所からモデルを消し、消した後の一覧を返す。読み込み中・取得中は 409。
+export async function deleteTTSModel(backendUrl: string, checkpoint: string): Promise<TTSRuntimeModelsResult> {
+    const res = await axios.post(`${backendUrl}/api/tts/proxy/v1/runtime/models/delete`, { checkpoint });
+    return toRuntimeModelsResult(res.data);
+}
+
+// ===== Irodori-TTS 本体（同じ PC に置いたもの）の取得・起動・停止 =====
+
+export interface TTSIrodoriDownloadState {
+    active: boolean;
+    phase: 'idle' | 'downloading' | 'extracting' | 'done' | 'error';
+    downloadedBytes: number;
+    // 合計が分からないときは -1
+    totalBytes: number;
+    error: string;
+}
+
+// TTSIrodoriServerStatus は GET /api/tts/irodori/status の応答。
+export interface TTSIrodoriServerStatus {
+    // 接続先がこの PC か。偽なら本体の操作は出さない
+    localHost: boolean;
+    dir: string;
+    dirDefault: string;
+    // 起動スクリプトがあるか／初回準備（Python 環境）が済んでいるか
+    installed: boolean;
+    prepared: boolean;
+    // AlSlime が起動した子が動いているか
+    running: boolean;
+    pid: number;
+    // AlSlime の外で起動している（手で起動した・前回の後始末が走らなかった）
+    externalRunning: boolean;
+    os: string;
+    // 直近に終わった子の終了コード（無ければ null）と出力の末尾
+    lastExit: number | null;
+    lastLog: string[];
+    download: TTSIrodoriDownloadState;
+}
+
+export async function fetchIrodoriServerStatus(backendUrl: string): Promise<TTSIrodoriServerStatus> {
+    const res = await axios.get(`${backendUrl}/api/tts/irodori/status`);
+    return res.data as TTSIrodoriServerStatus;
+}
+
+// startIrodoriServerDownload は本体（GitHub の main）の取得を始める。進み具合は状態で追う。
+export async function startIrodoriServerDownload(backendUrl: string): Promise<TTSIrodoriServerStatus> {
+    const res = await axios.post(`${backendUrl}/api/tts/irodori/download`);
+    return res.data as TTSIrodoriServerStatus;
+}
+
+// setIrodoriServerDir は置き場所を保存する。空は既定に戻す。起動中は 409。
+export async function setIrodoriServerDir(backendUrl: string, dir: string): Promise<TTSIrodoriServerStatus> {
+    const res = await axios.put(`${backendUrl}/api/tts/irodori/dir`, { dir });
+    return res.data as TTSIrodoriServerStatus;
+}
+
+// startIrodoriServer は起動スクリプトを起動する。起動の成否は /health で確かめる。
+export async function startIrodoriServer(backendUrl: string): Promise<TTSIrodoriServerStatus> {
+    const res = await axios.post(`${backendUrl}/api/tts/irodori/start`);
+    return res.data as TTSIrodoriServerStatus;
+}
+
+// stopIrodoriServer はモデルを解放してからプロセス木ごと止める。AlSlime の外で起動したものは止めない。
+export async function stopIrodoriServer(backendUrl: string): Promise<TTSIrodoriServerStatus> {
+    const res = await axios.post(`${backendUrl}/api/tts/irodori/stop`);
+    return res.data as TTSIrodoriServerStatus;
 }
 
 // setTTSRuntimeModel はモデル切替（load=true で旧モデル解放→選択モデルロードまで行う）。
@@ -291,6 +441,10 @@ export interface TTSRuntimeProfilesResult {
     profiles: TTSRuntimeProfile[];
     selectedProfile: string;
     activeProfile: string;
+    // 本体の計算精度の選択肢。計算精度の切り替えに対応していないサーバーでは空
+    precisions: TTSRuntimeProfile[];
+    selectedPrecision: string;
+    activePrecision: string;
     restartRequired: boolean;
 }
 
@@ -300,12 +454,19 @@ export async function fetchTTSRuntimeProfiles(backendUrl: string): Promise<TTSRu
         profiles: (res.data?.profiles ?? []) as TTSRuntimeProfile[],
         selectedProfile: res.data?.selected_profile ?? '',
         activeProfile: res.data?.active_profile ?? '',
+        precisions: (res.data?.precisions ?? []) as TTSRuntimeProfile[],
+        selectedPrecision: res.data?.selected_precision ?? '',
+        activePrecision: res.data?.active_precision ?? '',
         restartRequired: Boolean(res.data?.restart_required),
     };
 }
 
-export async function setTTSRuntimeProfile(backendUrl: string, profile: string): Promise<void> {
-    await axios.post(`${backendUrl}/api/tts/proxy/v1/runtime/profile`, { profile });
+// modelPrecision は計算精度に対応したサーバーのときだけ渡す（空なら送らない）。
+export async function setTTSRuntimeProfile(backendUrl: string, profile: string, modelPrecision?: string): Promise<void> {
+    await axios.post(`${backendUrl}/api/tts/proxy/v1/runtime/profile`, {
+        profile,
+        ...(modelPrecision ? { model_precision: modelPrecision } : {}),
+    });
 }
 
 export async function restartTTSRuntime(backendUrl: string): Promise<void> {

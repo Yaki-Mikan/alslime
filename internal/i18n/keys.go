@@ -7,6 +7,11 @@ const (
 	// KeyPromptConfigGenContextLoadComplete は設定自動生成（Antigravity 方式 C）で、
 	// 指示ファイル・資料を焼き込んだ直後の合成応答（「読み込んだ。指示に従う」）。
 	KeyPromptConfigGenContextLoadComplete = "prompt.configGen.contextLoadComplete"
+	// Muse Code の会話ログへ書く合成の発言・応答（設定と履歴を読み込んだ体の往復）。
+	KeyPromptMuseBootstrapUser      = "prompt.muse.bootstrapUser"
+	KeyPromptMuseBootstrapAssistant = "prompt.muse.bootstrapAssistant"
+	KeyPromptMuseRunOnceUser        = "prompt.muse.runOnceUser"
+	KeyPromptMuseRunOnceAssistant   = "prompt.muse.runOnceAssistant"
 )
 
 // エラー表示用 i18n キー。
@@ -135,20 +140,32 @@ const (
 	KeyErrorTagJudgeFailed            = "error.tagJudgeFailed"
 	KeyErrorTagJudgeEmptyResponse     = "error.tagJudgeEmptyResponse"
 	KeyErrorTagJudgeAPIUnavailable    = "error.tagJudgeApiUnavailable"
+	KeyErrorImageAnalysisUnreadable   = "error.imageAnalysisUnreadable"
 	KeyErrorWorkspaceResolverMissing  = "error.workspaceResolverMissing"
 	KeyErrorChatPayloadInvalid        = "error.chatPayloadInvalid"
 	KeyErrorClaudeEmptyResponse       = "error.claudeEmptyResponse"
-	KeyErrorPostProcessEmptyResponse  = "error.postProcessEmptyResponse"
-	KeyErrorModelIDRequired           = "error.modelIdRequired"
-	KeyErrorModelIDDuplicate          = "error.modelIdDuplicate"
-	KeyErrorModelIDConflictsBuiltIn   = "error.modelIdConflictsBuiltIn"
-	KeyErrorInvalidModelProvider      = "error.invalidModelProvider"
-	KeyErrorInvalidThinkingLevel      = "error.invalidThinkingLevel"
-	KeyErrorThinkingPairIncomplete    = "error.thinkingPairIncomplete"
-	KeyErrorThinkingNotGemini         = "error.thinkingNotGemini"
-	KeyErrorModelPingBusy             = "error.modelPingBusy"
-	KeyErrorModelPingEmptyResponse    = "error.modelPingEmptyResponse"
-	KeyJobCanceledByUser              = "job.canceledByUser"
+	// Muse Code の失敗。
+	KeyErrorMuseQuotaExhausted          = "error.muse.quotaExhausted"
+	KeyErrorMuseQuotaExhaustedNoTime    = "error.muse.quotaExhaustedNoTime"
+	KeyErrorMuseLoginRequired           = "error.muse.loginRequired"
+	KeyErrorMuseSystemPromptUnsupported = "error.muse.systemPromptUnsupported"
+	KeyErrorMuseEmptyResponse           = "error.muse.emptyResponse"
+	KeyErrorMuseSessionRewriteFailed    = "error.muse.sessionRewriteFailed"
+	KeyErrorMuseSystemPromptMissing     = "error.muse.systemPromptMissing"
+	KeyErrorMuseFileRelayMissing        = "error.muse.fileRelayMissing"
+	KeyErrorMuseUnexpectedWrite         = "error.muse.unexpectedWrite"
+	KeyErrorMuseExecutableNotFound      = "error.muse.executableNotFound"
+	KeyErrorPostProcessEmptyResponse    = "error.postProcessEmptyResponse"
+	KeyErrorModelIDRequired             = "error.modelIdRequired"
+	KeyErrorModelIDDuplicate            = "error.modelIdDuplicate"
+	KeyErrorModelIDConflictsBuiltIn     = "error.modelIdConflictsBuiltIn"
+	KeyErrorInvalidModelProvider        = "error.invalidModelProvider"
+	KeyErrorInvalidThinkingLevel        = "error.invalidThinkingLevel"
+	KeyErrorThinkingPairIncomplete      = "error.thinkingPairIncomplete"
+	KeyErrorThinkingNotGemini           = "error.thinkingNotGemini"
+	KeyErrorModelPingBusy               = "error.modelPingBusy"
+	KeyErrorModelPingEmptyResponse      = "error.modelPingEmptyResponse"
+	KeyJobCanceledByUser                = "job.canceledByUser"
 
 	// 設定ファイル自動作成（config-generate）。
 	KeyErrorConfigGenInvalidPayload  = "error.configgen.invalidPayload"
@@ -187,6 +204,19 @@ const (
 	// Antigravity Method C テンプレートの自動復旧。
 	KeyErrorAntigravityTemplateExplicitInvalid = "error.antigravity.templateExplicitInvalid"
 	KeyErrorAntigravityTemplateUnavailable     = "error.antigravity.templateUnavailable"
+
+	// Irodori-TTS 本体（同じ PC）の取得・起動・停止。
+	KeyErrorTTSIrodoriBusy         = "error.ttsIrodoriBusy"
+	KeyErrorTTSIrodoriRunning      = "error.ttsIrodoriRunning"
+	KeyErrorTTSIrodoriNotRunning   = "error.ttsIrodoriNotRunning"
+	KeyErrorTTSIrodoriNotInstalled = "error.ttsIrodoriNotInstalled"
+	KeyErrorTTSIrodoriNotLocal     = "error.ttsIrodoriNotLocal"
+
+	// 読み仮名辞書の登録内容の検証。
+	KeyErrorTTSDictionaryKeyRequired     = "error.ttsDictionaryKeyRequired"
+	KeyErrorTTSDictionaryReadingRequired = "error.ttsDictionaryReadingRequired"
+	KeyErrorTTSDictionaryKeyInvalid      = "error.ttsDictionaryKeyInvalid"
+	KeyErrorTTSDictionaryTooLong         = "error.ttsDictionaryTooLong"
 )
 
 // 成功メッセージ用 i18n キー。

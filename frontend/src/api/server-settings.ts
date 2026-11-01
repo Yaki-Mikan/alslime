@@ -6,6 +6,8 @@ export interface CLIPaths {
     gemini: string;
     claude: string;
     antigravity: string;
+    /** Muse Code だけはインストール先のフォルダー（本体の名前が更新で変わるため） */
+    muse: string;
 }
 
 export interface ServerSettings {

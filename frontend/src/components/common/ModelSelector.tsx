@@ -11,8 +11,10 @@
 import React, { useMemo } from 'react';
 import type { CLIStatusEntry } from '../../api/config-gen';
 import { resolveMessage, type I18NCatalog } from '../../api/i18n';
-import { CLAUDE_EFFORT_I18N_KEY_BY_VALUE, ANTIGRAVITY_THINKING_I18N_KEY_BY_VALUE } from '../../constants/i18n';
+import { CLAUDE_EFFORT_I18N_KEY_BY_VALUE, ANTIGRAVITY_THINKING_I18N_KEY_BY_VALUE, MUSE_EFFORT_I18N_KEY_BY_VALUE } from '../../constants/i18n';
 import { CLAUDE_EFFORT_VALUES } from '../../constants/claude';
+import { museEffortOptions, museEffortsOf, normalizeMuseEffort } from '../../constants/muse';
+import { providerLabel } from '../../constants/providers';
 import type { AntigravityThinking } from '../../constants/antigravity';
 import type { Model, ModelProvider } from '../../hooks/useChat';
 import { ALL_MODEL_PROVIDERS, providerAvailable, resolveModelSelection } from './modelSelection';
@@ -80,6 +82,8 @@ export const ModelSelector: React.FC<Props> = ({
     labelClassName = DEFAULT_LABEL_CLS,
 }) => {
     const resolved = useMemo(() => resolveModelSelection(models, provider, model, thinking), [models, provider, model, thinking]);
+    // Muse Code の推論の深さの選択肢は選択中モデルの efforts（サーバ正本）から出す。
+    const museEfforts = museEffortsOf(resolved.providerModels.find(m => m.id === resolved.effectiveModel));
 
     const providerNote = (p: ModelProvider): string => {
         if (providerAvailable(p, models, cliStatus)) return '';
@@ -94,7 +98,7 @@ export const ModelSelector: React.FC<Props> = ({
                 <select value={provider} disabled={disabled} onChange={e => onProviderChange(e.target.value as ModelProvider)} className={inputClassName}>
                     {providers.map(p => (
                         <option key={p} value={p} disabled={!providerAvailable(p, models, cliStatus)}>
-                            {p}{providerNote(p)}
+                            {providerLabel(p, uiCatalog)}{providerNote(p)}
                         </option>
                     ))}
                 </select>
@@ -113,6 +117,16 @@ export const ModelSelector: React.FC<Props> = ({
                     <select value={effort} disabled={disabled} onChange={e => onEffortChange(e.target.value)} className={inputClassName}>
                         {CLAUDE_EFFORT_VALUES.map(v => (
                             <option key={v} value={v}>{resolveMessage(uiCatalog, CLAUDE_EFFORT_I18N_KEY_BY_VALUE[v] || '', v || 'CLI default')}</option>
+                        ))}
+                    </select>
+                </div>
+            )}
+            {provider === 'muse' && (
+                <div>
+                    <label className={labelClassName}>{labels.effort}</label>
+                    <select value={normalizeMuseEffort(effort, museEfforts)} disabled={disabled} onChange={e => onEffortChange(e.target.value)} className={inputClassName}>
+                        {museEffortOptions(museEfforts).map(v => (
+                            <option key={v} value={v}>{resolveMessage(uiCatalog, MUSE_EFFORT_I18N_KEY_BY_VALUE[v] || '', v || 'CLI default')}</option>
                         ))}
                     </select>
                 </div>

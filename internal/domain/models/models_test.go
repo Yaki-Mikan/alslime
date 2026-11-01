@@ -1,6 +1,9 @@
 package models
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestKindOf(t *testing.T) {
 	cases := map[string]Kind{
@@ -91,8 +94,8 @@ func TestMergeAddsUserModels(t *testing.T) {
 	}
 	merged := Merge(added, nil)
 
-	if len(merged) != len(available)+2 {
-		t.Fatalf("merged length = %d, want %d", len(merged), len(available)+2)
+	if len(merged) != len(BuiltIn())+2 {
+		t.Fatalf("merged length = %d, want %d", len(merged), len(BuiltIn())+2)
 	}
 	last := merged[len(merged)-1]
 	if last.ID != "my-alias" || last.Name != "my-alias" || last.Description != "my-alias" {
@@ -118,8 +121,8 @@ func TestMergeCarriesExplicitProvider(t *testing.T) {
 
 func TestMergeHidesBuiltIn(t *testing.T) {
 	merged := Merge(nil, []string{"gemini-2.5-flash", "", "unknown-id"})
-	if len(merged) != len(available)-1 {
-		t.Fatalf("merged length = %d, want %d", len(merged), len(available)-1)
+	if len(merged) != len(BuiltIn())-1 {
+		t.Fatalf("merged length = %d, want %d", len(merged), len(BuiltIn())-1)
 	}
 	for _, m := range merged {
 		if m.ID == "gemini-2.5-flash" {
@@ -134,8 +137,8 @@ func TestMergeHidesBuiltIn(t *testing.T) {
 
 func TestMergeSkipsDuplicateOfBuiltIn(t *testing.T) {
 	merged := Merge([]UserModel{{ID: "gemini-2.5-flash", Name: "重複"}}, nil)
-	if len(merged) != len(available) {
-		t.Fatalf("内蔵と重複する added は除外されるはず: length = %d, want %d", len(merged), len(available))
+	if len(merged) != len(BuiltIn()) {
+		t.Fatalf("内蔵と重複する added は除外されるはず: length = %d, want %d", len(merged), len(BuiltIn()))
 	}
 }
 
@@ -171,6 +174,55 @@ func TestBuiltInContainsCurrentClaudeModels(t *testing.T) {
 	for id, found := range want {
 		if !found {
 			t.Errorf("Claude の内蔵モデルに %q がありません", id)
+		}
+	}
+}
+
+func TestBuiltInAntigravityModels(t *testing.T) {
+	ids := BuiltInIDs()
+	for _, id := range []string{"antigravity:Gemini 3.7 Flash", "antigravity:Gemini 3.6 Flash", "antigravity:Gemini 3.1 Pro"} {
+		if ids[id] {
+			t.Errorf("提供が終わった %q が内蔵一覧に残っている", id)
+		}
+	}
+	want := []string{AntigravityThinkingLow, AntigravityThinkingMedium, AntigravityThinkingHigh}
+	if got := AntigravityThinkingLevelsFor("antigravity:Gemini 4 Argon"); !reflect.DeepEqual(got, want) {
+		t.Errorf("Gemini 4 Argon の Thinking レベル = %v, want %v", got, want)
+	}
+}
+
+func TestAntigravityCLIArgs(t *testing.T) {
+	// 利用者が provider に Antigravity を指定して追加したスラッグの形の ID。
+	SetUserKinds(map[string]Kind{
+		"gemini-4-argon":      KindAntigravity,
+		"gemini-4-argon-high": KindAntigravity,
+	})
+	defer SetUserKinds(nil)
+
+	cases := []struct {
+		model, thinking string
+		effortFlag      bool
+		want            []string
+	}{
+		{"", "high", true, nil},
+		{"antigravity", "high", true, nil},
+		{"antigravity", "high", false, nil},
+		// 新しいバージョン: スラッグの形と --effort
+		{"antigravity:Gemini 4 Argon", "high", true, []string{"--model", "gemini-4-argon", "--effort", "high"}},
+		{"antigravity:Gemini 3.8 Flash", "", true, []string{"--model", "gemini-3.8-flash", "--effort", "low"}},
+		{"gemini-4-argon", "medium", true, []string{"--model", "gemini-4-argon", "--effort", "medium"}},
+		{"gemini-4-argon-high", "low", true, []string{"--model", "gemini-4-argon", "--effort", "high"}},
+		{"antigravity:Gemini 3.5 Flash (High)", "low", true, []string{"--model", "gemini-3.5-flash", "--effort", "high"}},
+		// 古いバージョン: 名前の形にレベルを付ける
+		{"antigravity:Gemini 4 Argon", "high", false, []string{"--model", "Gemini 4 Argon (High)"}},
+		{"antigravity:Gemini 3.8 Flash", "", false, []string{"--model", "Gemini 3.8 Flash (Low)"}},
+		{"gemini-4-argon", "medium", false, []string{"--model", "Gemini 4 Argon (Medium)"}},
+		{"gemini-4-argon-high", "low", false, []string{"--model", "Gemini 4 Argon (High)"}},
+		{"antigravity:Gemini 3.5 Flash (High)", "low", false, []string{"--model", "Gemini 3.5 Flash (High)"}},
+	}
+	for _, c := range cases {
+		if got := AntigravityCLIArgs(c.model, c.thinking, c.effortFlag); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("AntigravityCLIArgs(%q, %q, %v) = %#v, want %#v", c.model, c.thinking, c.effortFlag, got, c.want)
 		}
 	}
 }

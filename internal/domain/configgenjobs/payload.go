@@ -79,6 +79,7 @@ type Payload struct {
 	Model               string `json:"model,omitempty"`
 	ClaudeEffort        string `json:"claudeEffort,omitempty"`
 	AntigravityThinking string `json:"antigravityThinking,omitempty"`
+	MuseEffort          string `json:"museEffort,omitempty"`
 	TimeoutMinutes      int    `json:"timeoutMinutes,omitempty"`
 	Locale              string `json:"locale,omitempty"`
 	// Notes は設定作成備考（ユーザーの要望・指示。指示ファイルへ結合される）。

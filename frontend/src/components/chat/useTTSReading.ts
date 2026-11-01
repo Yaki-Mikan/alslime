@@ -3,16 +3,17 @@
  *
  * 読み上げ開始（TURN単位／1応答全体）→ ステータスポーリング（2秒間隔）→
  * tts.chunk / tts.merged の解釈 → 逐次再生（ttsPlayer）→ 終端処理、を担う。
- * 生成ジョブは応答ごとに複数を同時に追跡する（前の応答の生成中に次の応答が
- * 届いても開始要求を捨てない）。同じ応答を対象とする二重の開始要求は弾く。
+ * 生成ジョブはバブル（TURN）ごと・応答ごとに複数を同時に追跡する（同じ応答の中の
+ * 別のバブルも、前の生成中に開始できる）。弾くのは、同じバブルへの二重の開始と、
+ * 応答全体の読み上げとその中のバブルの読み上げの重なりだけ（同じ音声を取り合わない）。
  * 画面更新後は実行中ジョブを検出してボタン状態を復元する
  * （要件により再生は自動で再開しない。ポーリングと表示のみ）。
  *
  * 再生の割り込み規則:
- * - 自動読み上げ・全体読み上げの通し再生は、既に何かが鳴っていれば待ち行列へ積み、
- *   鳴り終わってから始める（前の再生を途中で打ち切らない）。
- * - 個別TURNの読み上げ（逐次再生）と個別の再生は、人の明示操作なので
- *   鳴っているものを全て止めてから始める（待ち行列も捨てる）。
+ * - 自動読み上げ・全体読み上げの通し再生と、個別TURNの読み上げ（逐次再生）は、
+ *   既に何かが鳴っていれば待ち行列へ積み、鳴り終わってから押した順に始める
+ *   （前の再生を途中で打ち切らない。順番待ちの個別TURNは発言の切れ目の間を空けてから鳴らす）。
+ * - 個別の再生は人の明示操作なので、鳴っているものを全て止めてから始める（待ち行列も捨てる）。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -134,6 +135,17 @@ interface SequenceRequest {
     progress: SequenceProgress;
 }
 
+// PendingPlayback は再生の待ち行列の1件。通し再生と、順番待ちの逐次再生器（個別TURNの読み上げ）を
+// 同じ列に並べ、押した順に鳴らす。
+// gapSeconds は前の音が鳴り終わってから順番待ちの再生器を鳴らし始めるまでの間（発言の切れ目の間）。
+type PendingPlayback =
+    | { kind: 'sequence'; req: SequenceRequest }
+    | { kind: 'player'; player: TTSPlaybackController; gapSeconds: number };
+
+// readTargetsOverlap は2つの読み上げ対象が同じ音声を作るか（同じバブル、または応答全体とその中のバブル）。
+const readTargetsOverlap = (aMessageId: string, aTurnId: string | undefined, bMessageId: string, bTurnId: string | undefined) =>
+    aMessageId === bMessageId && (!aTurnId || !bTurnId || aTurnId === bTurnId);
+
 export function useTTSReading(
     backendUrl: string,
     sessionId: string | null,
@@ -154,8 +166,8 @@ export function useTTSReading(
     const sequenceTokenRef = useRef(0);
     const sequenceRunningRef = useRef(false);
     const sequenceAudioRef = useRef<HTMLAudioElement | null>(null);
-    // 通し再生の待ち行列（mode='queue' で再生中に積まれた分。鳴り終わりで順に始める）。
-    const pendingSequencesRef = useRef<SequenceRequest[]>([]);
+    // 再生の待ち行列（再生中に積まれた通し再生と順番待ちの逐次再生器。鳴り終わりで順に始める）。
+    const pendingPlaybackRef = useRef<PendingPlayback[]>([]);
     const sequenceProgressRef = useRef(newSequenceProgress());
     const playlistGetterRef = useRef(getPlaylist);
     useEffect(() => { playlistGetterRef.current = getPlaylist; }, [getPlaylist]);
@@ -167,8 +179,9 @@ export function useTTSReading(
 
     const disposedRef = useRef(false);
     const jobsRef = useRef<Map<string, TrackedJob>>(new Map());
+    // 開始要求の通信中の対象（キーは対象キー turn:... / msg:...）。
     const startingReadsRef = useRef(new Map<string, StartingRead>());
-    // 鳴っている（または生成待ちで鳴る予定の）逐次再生器の集合。
+    // 鳴っている（または生成待ちで鳴る予定の）逐次再生器の集合。順番待ちの再生器は含めない。
     // ジョブ終端後も onEnded まではここに残し「再生中」として扱う。
     const playersRef = useRef<Set<TTSPlaybackController>>(new Set());
     const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -201,18 +214,22 @@ export function useTTSReading(
         setActiveMessageIds(messageIds);
     }, []);
 
-    // isMessageGenerating は応答 messageId を対象とするジョブを追跡中か。
-    const isMessageGenerating = useCallback((messageId: string): boolean => {
-        if (startingReadsRef.current.has(messageId)) return true;
+    // isReadBlocked は、開始しようとする対象と同じ音声を作る開始・生成を追跡中か。
+    const isReadBlocked = useCallback((messageId: string, turnId?: string): boolean => {
+        for (const pending of startingReadsRef.current.values()) {
+            if (readTargetsOverlap(pending.messageId, pending.turnId, messageId, turnId)) return true;
+        }
         for (const job of jobsRef.current.values()) {
-            if (job.messageId === messageId) return true;
+            if (readTargetsOverlap(job.messageId, job.turnId || undefined, messageId, turnId)) return true;
         }
         return false;
     }, []);
 
     const isTurnGenerating = useCallback((messageId: string, turnId: string): boolean => {
-        const pending = startingReadsRef.current.get(messageId);
-        if (pending && !pending.cancelling && (!pending.turnId || pending.turnId === turnId)) return true;
+        for (const pending of startingReadsRef.current.values()) {
+            if (pending.messageId === messageId && !pending.cancelling
+                && (!pending.turnId || pending.turnId === turnId)) return true;
+        }
         for (const job of jobsRef.current.values()) {
             if (job.messageId === messageId && !job.cancelling
                 && (!job.turnId || job.turnId === turnId) && !job.settledTurns.has(turnId)) return true;
@@ -224,11 +241,27 @@ export function useTTSReading(
     const isPlayingNow = useCallback((): boolean =>
         sequenceRunningRef.current || finalAudioRef.current !== null || playersRef.current.size > 0, []);
 
-    // stopPlayers は逐次再生器を全て止める（生成ジョブには触れない）。
+    // stopPlayers は逐次再生器を全て止める（順番待ちの再生器も含む。生成ジョブには触れない）。
     const stopPlayers = useCallback(() => {
         for (const player of playersRef.current) player.stop();
         playersRef.current.clear();
-        for (const job of jobsRef.current.values()) job.player = null;
+        for (const job of jobsRef.current.values()) {
+            job.player?.stop();
+            job.player = null;
+        }
+    }, []);
+
+    // discardPending は再生の待ち行列を捨てる（順番待ちの逐次再生器は止める）。
+    const discardPending = useCallback(() => {
+        for (const item of pendingPlaybackRef.current) {
+            if (item.kind === 'player') item.player.stop();
+        }
+        pendingPlaybackRef.current = [];
+    }, []);
+
+    // removePendingPlayer は順番待ちの逐次再生器を待ち行列から外す（生成の失敗・キャンセル時）。
+    const removePendingPlayer = useCallback((player: TTSPlaybackController) => {
+        pendingPlaybackRef.current = pendingPlaybackRef.current.filter(item => item.kind !== 'player' || item.player !== player);
     }, []);
 
     const refreshIndex = useCallback(async () => {
@@ -257,10 +290,12 @@ export function useTTSReading(
         if (player) {
             if (status === 'completed') {
                 // 未再生分を鳴らし切る。鳴り終わりは onEnded で playersRef から外れる。
+                // 順番待ちの再生器は印だけ受け取り、順番が来てから鳴らし切る。
                 player.finish();
             } else {
                 player.stop();
                 playersRef.current.delete(player);
+                removePendingPlayer(player);
             }
         }
         job.player = null;
@@ -269,7 +304,7 @@ export function useTTSReading(
         void refreshIndex();
         // 逐次再生器が鳴らずに消えた場合は、待ち行列の通し再生を動かす契機がここしかない。
         if (player && status !== 'completed') drainRef.current();
-    }, [refreshIndex, stopJobPolling, syncJobState]);
+    }, [refreshIndex, stopJobPolling, syncJobState, removePendingPlayer]);
 
     const pollOnce = useCallback(async (jobId: string) => {
         const job = jobsRef.current.get(jobId);
@@ -334,9 +369,10 @@ export function useTTSReading(
     }, [backendUrl, sessionId, finishJob, refreshIndex, showNotice]);
 
     // trackJob は生成ジョブを追跡対象に登録してポーリングを始める。
+    // 順番待ちの再生器は、順番が来るまで「鳴っている」扱いにしない。
     const trackJob = useCallback((job: TrackedJob) => {
         jobsRef.current.set(job.jobId, job);
-        if (job.player) playersRef.current.add(job.player);
+        if (job.player && !job.player.held) playersRef.current.add(job.player);
         syncJobState();
         job.pollTimer = setTimeout(() => void pollOnce(job.jobId), 0);
     }, [pollOnce, syncJobState]);
@@ -350,12 +386,12 @@ export function useTTSReading(
     }, []);
 
     // stopPlayback は全ての再生（通し再生・チャンク逐次再生・単発再生）を止め、
-    // 待ち行列に積まれた通し再生も捨てる。生成ジョブには触れない
+    // 待ち行列に積まれた通し再生と順番待ちの逐次再生も捨てる。生成ジョブには触れない
     // （要件: 生成は止めずに再生のみを止める）。
     const stopPlayback = useCallback(() => {
         playbackEpochRef.current += 1;
         sequenceProgressRef.current = newSequenceProgress();
-        pendingSequencesRef.current = [];
+        discardPending();
         sequenceTokenRef.current += 1;
         sequenceRunningRef.current = false;
         if (sequenceAudioRef.current) {
@@ -366,23 +402,23 @@ export function useTTSReading(
         setSequenceCurrentKey(null);
         stopPlayers();
         stopFinal();
-    }, [stopFinal, stopPlayers]);
+    }, [stopFinal, stopPlayers, discardPending]);
 
     // opts.playback=false は自動読み上げ（要件4章: 生成のみ・自動再生なし）用に
     // 逐次再生を行わず生成だけ走らせる。省略時は従来どおり設定に従い逐次再生する。
-    // 同じ応答を対象とするジョブを追跡中なら何もしない（同一応答内の相互排他。要件9.7）。
-    // 別応答のジョブは並行して追跡する。
+    // 同じバブルを対象とする開始・生成、または応答全体とその中のバブルが重なる開始・生成を
+    // 追跡中なら何もしない（要件9.7 の同一対象の重複開始の拒否）。それ以外は並行して追跡する。
     // 返す Promise はジョブ開始の確定（またはスキップ・失敗の確定）で解決する。
     const start = useCallback(async (messageId: string, turnId?: string, opts?: {
         playback?: boolean;
         onConfig?: (config: TTSConfig) => boolean;
     }) => {
-        if (!enabled || !sessionId || isMessageGenerating(messageId)) return;
+        if (!enabled || !sessionId || isReadBlocked(messageId, turnId)) return;
         const targetKey = turnId ? ttsTurnActiveKey(messageId, turnId) : ttsMessageActiveKey(messageId);
         const pending: StartingRead = { messageId, turnId, targetKey, cancelling: false };
         const sessionEpoch = sessionEpochRef.current;
         const playbackEpoch = playbackEpochRef.current;
-        startingReadsRef.current.set(messageId, pending);
+        startingReadsRef.current.set(targetKey, pending);
         syncJobState();
         try {
             // 設定（無音秒・音量・形式）は他画面で随時変わるため、開始ごとに読み直す。
@@ -429,20 +465,26 @@ export function useTTSReading(
             let player: TTSPlaybackController | null = null;
             if ((opts?.playback ?? true) && config.sequentialPlayback && !pending.cancelling
                 && playbackEpochRef.current === playbackEpoch) {
-                // 個別TURNの読み上げは人の明示操作。鳴っているものを全て止めてから逐次再生に入る
-                //（通し再生の後続TURNや待ち行列も一緒に止める）。
-                stopPlayback();
+                // 何かが鳴っている（または待ち行列に先客がいる）ときは割り込まず、
+                // チャンクを受け取りながら順番待ちにして、前が鳴り終わってから押した順に鳴らす。
+                const queued = isPlayingNow() || pendingPlaybackRef.current.length > 0;
                 const created: TTSPlaybackController = new TTSPlaybackController({
                     silenceSeconds: config.chunkSilenceSeconds,
                     startCount: config.playbackStartChunkCount,
                     volume: config.volume,
                     ownsUrls: true,
+                    held: queued,
                     onError: error => console.error('[useTTSReading] playback error:', error),
                     onEnded: () => {
                         playersRef.current.delete(created);
                         drainRef.current();
                     },
                 });
+                if (queued) {
+                    pendingPlaybackRef.current.push({
+                        kind: 'player', player: created, gapSeconds: Math.max(0, config.turnGapSeconds || 0),
+                    });
+                }
                 player = created;
             }
             trackJob({
@@ -463,12 +505,12 @@ export function useTTSReading(
             console.error('[useTTSReading] start failed:', error);
             showNotice(targetKey, 'requestFailed');
         } finally {
-            if (startingReadsRef.current.get(messageId) === pending) {
-                startingReadsRef.current.delete(messageId);
+            if (startingReadsRef.current.get(targetKey) === pending) {
+                startingReadsRef.current.delete(targetKey);
                 syncJobState();
             }
         }
-    }, [backendUrl, sessionId, enabled, isMessageGenerating, trackJob, stopPlayback, showNotice, getPresetVoiceDesign, syncJobState]);
+    }, [backendUrl, sessionId, enabled, isReadBlocked, isPlayingNow, trackJob, showNotice, getPresetVoiceDesign, syncJobState]);
 
     const cancel = useCallback((targetKey: string) => {
         for (const pending of startingReadsRef.current.values()) {
@@ -488,6 +530,7 @@ export function useTTSReading(
         if (target.player) {
             target.player.stop();
             playersRef.current.delete(target.player);
+            removePendingPlayer(target.player);
             target.player = null;
             drainRef.current();
         }
@@ -495,7 +538,7 @@ export function useTTSReading(
         void cancelTTSJob(backendUrl, target.jobId).catch(error => {
             console.error('[useTTSReading] cancel failed:', error);
         });
-    }, [backendUrl, syncJobState]);
+    }, [backendUrl, syncJobState, removePendingPlayer]);
 
     // playFinal は1本の最終音声を単発で再生する。人の明示操作なので、鳴っているものを
     // 全て止めてから始める。
@@ -685,12 +728,25 @@ export function useTTSReading(
         })();
     }, [enabled, sessionId, backendUrl, waitTurnAudio, playSequenceAudio]);
 
-    // drainPending は何も鳴っていなければ待ち行列の先頭の通し再生を始める。
+    // drainPending は何も鳴っていなければ待ち行列の先頭（通し再生か順番待ちの逐次再生器）を始める。
     const drainPending = useCallback(() => {
         if (disposedRef.current || isPlayingNow()) return;
-        const next = pendingSequencesRef.current.shift();
+        const next = pendingPlaybackRef.current.shift();
         if (!next) return;
-        runSequence(next);
+        if (next.kind === 'sequence') {
+            runSequence(next.req);
+            return;
+        }
+        // 間を空けている間も鳴っている扱いにして、ほかの待ちに追い越させない。
+        // 解いた後、生成済みで鳴らす分が無ければ onEnded から次へ進む。
+        // 間の途中で停止・キャンセルされた再生器は止まっているので、解いても鳴らない。
+        const { player, gapSeconds } = next;
+        playersRef.current.add(player);
+        if (gapSeconds > 0) {
+            setTimeout(() => player.activate(), gapSeconds * 1000);
+        } else {
+            player.activate();
+        }
     }, [isPlayingNow, runSequence]);
     useEffect(() => {
         drainRef.current = drainPending;
@@ -703,9 +759,9 @@ export function useTTSReading(
             runSequence(req);
             return;
         }
-        if (isPlayingNow()) {
-            // 鳴っている最中は割り込まず、鳴り終わってから始める。
-            pendingSequencesRef.current.push(req);
+        if (isPlayingNow() || pendingPlaybackRef.current.length > 0) {
+            // 鳴っている最中（または先客の順番待ちがある間）は割り込まず、鳴り終わってから始める。
+            pendingPlaybackRef.current.push({ kind: 'sequence', req });
             return;
         }
         runSequence(req);
@@ -757,7 +813,7 @@ export function useTTSReading(
         setNotice(null);
         stopFinal();
         // 通し再生と待ち行列も破棄する（トークンを進めてループを無効化）。
-        pendingSequencesRef.current = [];
+        discardPending();
         sequenceTokenRef.current += 1;
         sequenceRunningRef.current = false;
         sequenceAudioRef.current?.pause();
@@ -808,7 +864,7 @@ export function useTTSReading(
             playbackEpochRef.current += 1;
             startingReads.clear();
             for (const job of jobsRef.current.values()) stopJobPolling(job);
-            pendingSequencesRef.current = [];
+            discardPending();
             sequenceTokenRef.current += 1;
             sequenceRunningRef.current = false;
             sequenceAudioRef.current?.pause();

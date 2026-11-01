@@ -14,8 +14,6 @@ interface ChatHeaderProps {
     showStatus: boolean;
     runningJobCount: number;
     isPrepareOpen: boolean;
-    /** 「クイック設定」を出すか（画像生成か読み上げが使えるとき） */
-    showQuickSettings: boolean;
     isQuickSettingsOpen: boolean;
     onToggleQuickSettings: () => void;
     onOpenStatus: () => void;
@@ -44,7 +42,6 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
     showStatus,
     runningJobCount,
     isPrepareOpen,
-    showQuickSettings,
     isQuickSettingsOpen,
     onToggleQuickSettings,
     onOpenStatus,
@@ -120,19 +117,17 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
                             {t(keys.jobsRunning).split('{{count}}').join(String(runningJobCount))}
                         </button>
                     )}
-                    {showQuickSettings && (
-                        <Button
-                            variant="ghost"
-                            size="md"
-                            onClick={onToggleQuickSettings}
-                            aria-pressed={isQuickSettingsOpen}
-                            title={t(keys.quickSettings)}
-                            className={cn('px-2.5', isQuickSettingsOpen && 'bg-accent-soft text-fg')}
-                        >
-                            <Settings2 size={16} />
-                            <span className="hidden sm:inline">{t(keys.quickSettings)}</span>
-                        </Button>
-                    )}
+                    <Button
+                        variant="ghost"
+                        size="md"
+                        onClick={onToggleQuickSettings}
+                        aria-pressed={isQuickSettingsOpen}
+                        title={t(keys.quickSettings)}
+                        className={cn('px-2.5', isQuickSettingsOpen && 'bg-accent-soft text-fg')}
+                    >
+                        <Settings2 size={16} />
+                        <span className="hidden sm:inline">{t(keys.quickSettings)}</span>
+                    </Button>
                     {showStatus && (
                         <Button variant="ghost" size="md" onClick={onOpenStatus} title={t(keys.status)} className="px-2.5">
                             <Heart size={16} />

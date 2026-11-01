@@ -170,3 +170,34 @@ func TestNewSession_ResumeRequiresSessionIndex(t *testing.T) {
 		t.Fatalf("resume without index status=%d body=%s", resume.Code, resume.Body.String())
 	}
 }
+
+// recordingRemover は連動削除に渡されたセッションIDを記録する。
+type recordingRemover struct {
+	deleted []string
+}
+
+func (r *recordingRemover) DeleteSession(sessionID string) error {
+	r.deleted = append(r.deleted, sessionID)
+	return nil
+}
+
+func TestDeleteSession_AI分析結果の保持も連動削除する(t *testing.T) {
+	deps, cleanup := testDeps(t)
+	defer cleanup()
+	if err := deps.Sessions.Save(sessiondom.UnifiedSession{SchemaVersion: 1, SessionID: "s1", Title: "t"}); err != nil {
+		t.Fatalf("session 保存失敗: %v", err)
+	}
+	remover := &recordingRemover{}
+	deps.ImageAnalysis = remover
+
+	mux := http.NewServeMux()
+	Register(mux, deps)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/session/s1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(remover.deleted) != 1 || remover.deleted[0] != "s1" {
+		t.Fatalf("連動削除の呼び出し想定外: %v", remover.deleted)
+	}
+}

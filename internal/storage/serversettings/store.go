@@ -32,10 +32,13 @@ type Settings struct {
 // ここには実行ファイルの絶対パスまたはコマンド名が入り、cliresolve が
 // 起動前に検証する。認証情報ではないためログ・レスポンスへ載せてよい値だが、
 // 起動解決の結果パスは別途秘匿する（呼び出し側責務）。
+// Muse だけはインストール先のフォルダーを入れる（本体のファイル名が更新のたびに変わるため、
+// フォルダー内の版の記録から起動のたびに本体の名前を引く）。
 type CLIPaths struct {
 	Gemini      string `json:"gemini"`
 	Claude      string `json:"claude"`
 	Antigravity string `json:"antigravity"`
+	Muse        string `json:"muse"`
 }
 
 // Store は server-settings.json の読み書きを担う。

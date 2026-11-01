@@ -24,6 +24,7 @@ export interface ConfigGenSubmitRequest {
     model?: string;
     claudeEffort?: string;
     antigravityThinking?: string;
+    museEffort?: string;
     timeoutMinutes?: number;
     locale?: string;
     /** 設定作成備考（ユーザーの要望・指示。指示ファイルへ結合される） */
@@ -99,6 +100,7 @@ export interface ConfigGenFromSessionRequest {
     model?: string;
     claudeEffort?: string;
     antigravityThinking?: string;
+    museEffort?: string;
     timeoutMinutes?: number;
     locale?: string;
 }
@@ -242,6 +244,7 @@ export interface ConfigGenDialogSendRequest {
     model?: string;
     claudeEffort?: string;
     antigravityThinking?: string;
+    museEffort?: string;
     timeoutMinutes?: number;
     locale?: string;
     /** 使う設定ファイルテンプレート名（空なら既定） */

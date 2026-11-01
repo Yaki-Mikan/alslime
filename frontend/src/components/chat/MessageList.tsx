@@ -9,6 +9,7 @@
  */
 
 import React, { useRef, useEffect, useState, useCallback } from 'react';
+import { useDeferredAlign } from './useDeferredAlign';
 import type { Settings as SettingsType } from '../../types/Settings';
 import { parseMultiCharacterResponse } from '../../lib/multiCharacterParser';
 import { splitLinesIntoSegments, type TurnSegment } from '../../lib/imageMarkdownLine';
@@ -20,11 +21,17 @@ import {
     type RegenerateClaudeEffort,
 } from '../../constants/claude';
 import {
+    museEffortsOf,
+    normalizeRegenerateMuseEffort,
+    type MuseEffort,
+} from '../../constants/muse';
+import { providerOptions as buildProviderOptions } from '../../constants/providers';
+import {
     antigravityThinkingLevelsOf,
     normalizeAntigravityThinking,
     type AntigravityThinking,
 } from '../../constants/antigravity';
-import { Edit2, RefreshCw, Palette, Loader2, FileText, X, ImageIcon, Clock, Trash2, Play, Square, Volume2, Music } from 'lucide-react';
+import { Edit2, RefreshCw, Palette, Loader2, FileText, X, ImageIcon, Clock, Trash2, Play, Square, Volume2, Music, Eraser } from 'lucide-react';
 import { useTTSReading, ttsHasFinalAudio, ttsFinalAudioDuration, ttsTurnActiveKey, ttsMessageActiveKey } from './useTTSReading';
 import { ConfirmDialog } from '../ConfirmDialog';
 import type { TTSPlaylistEntry } from './useTTSReading';
@@ -32,8 +39,8 @@ import { getTTSConfig } from '../../api/tts';
 import type { TTSAudioIndex } from '../../api/tts';
 import type { TTSNotice } from './useTTSReading';
 import axiosLib from '../../lib/axios';
-import { generateFromChat, getAllImageAttachments, resolveAuthedImageUrl, deleteImageAttachment, getComfyUIConfig, testComfyUIConnection, getApiServiceBalance } from '../../api/comfyui';
-import type { ApiServiceId } from '../../api/comfyui';
+import { generateFromChat, getAllImageAttachments, resolveAuthedImageUrl, deleteImageAttachment, getComfyUIConfig, testComfyUIConnection, getApiServiceBalance, getImageAnalysisStatus, deleteImageAnalysis, imageAnalysisTurnKey } from '../../api/comfyui';
+import type { ApiServiceId, ImageAnalysisStatus, ImageBackend } from '../../api/comfyui';
 import type { ImageAttachment } from '../../api/comfyui';
 import { SoundEffectsSummary } from '../comfyui/apiservice/SoundEffectsSummary';
 import { FEATURE_ACTION_CHOICE, isFeatureEnabled } from '../../constants/features';
@@ -44,10 +51,13 @@ import {
     CHAT_INPUT_I18N_KEYS,
     CHAT_INPUT_TEXT_FALLBACK_JA,
     CLAUDE_EFFORT_I18N_KEY_BY_VALUE,
+    MUSE_EFFORT_I18N_KEY_BY_VALUE,
     COMMON_I18N_KEYS,
     COMMON_TEXT_FALLBACK_JA,
     MESSAGE_LIST_I18N_KEYS,
     MESSAGE_LIST_TEXT_FALLBACK_JA,
+    CHAT_VIEW_I18N_KEYS,
+    CHAT_VIEW_TEXT_FALLBACK_JA,
 } from '../../constants/i18n';
 import { resolvePersistedChatMessage } from './messageError';
 import {
@@ -64,6 +74,8 @@ import { CHARACTER_IMAGES_UPDATED_EVENT } from '../../lib/characterImageEvents';
 
 interface MessageListProps {
     messages: Message[];
+    /** セッション画面が表示中か（既定は表示中）。隠れている間に来た位置合わせは、表示されたときに行う */
+    active?: boolean;
     settings: SettingsType;
     editingState: {
         messageId: string;
@@ -81,6 +93,10 @@ interface MessageListProps {
     regenerateClaudeEffort: RegenerateClaudeEffort;
     /** 再生成用に保持している Antigravity Thinking（詳細指定の初期値） */
     regenerateAntigravityThinking: AntigravityThinking;
+    /** 再生成用に保持している Muse Code の推論の深さ（詳細指定の初期値） */
+    regenerateMuseEffort: MuseEffort;
+    /** Muse Code 未サインインのエラー吹き出しからサインインの小窓を開く（親が持つ） */
+    onOpenMuseLogin?: () => void;
     models: Model[];
     selectedModel: string;
     selectedModelProvider: ModelProvider;
@@ -100,6 +116,9 @@ interface MessageListProps {
     onSelectChoice?: (choice: string | null) => void;
     // 画像生成（支援者向け）。Tier充足かつ ComfyUI 実体連携済みのときのみ true（Chat が判定）。
     imageGenEnabled?: boolean;
+    // 画像生成方式（ComfyUI / API）の選択。クイック設定の切替タブから受け取り、変わったら
+    // AI 分析結果の保持状況を取り直す（破棄ボタンが今の方式の保持を見るため）。未取得は null。
+    imageBackend?: ImageBackend | null;
     // TTS 読み上げ（支援者向け）。Tier充足かつ TTS 実体連携済みのときのみ true（Chat が判定）。
     ttsEnabled?: boolean;
     // 読み上げ開始時に同梱する会話設定側VoiceDesign（キーはキャラクター名。Chat が現セッション設定から供給）。
@@ -350,6 +369,9 @@ function imageStageLabel(stage: ImageJobStage, t: (key: string) => string): stri
     }
 }
 
+// Muse Code 未サインインのエラー本文（履歴には文言キーのまま残る。backend i18n の error.muse.loginRequired と同じ値）
+const MUSE_LOGIN_REQUIRED_ERROR_KEY = 'error.muse.loginRequired';
+
 interface MessageItemProps {
     msg: Message;
     isLast: boolean;
@@ -377,10 +399,17 @@ interface MessageItemProps {
     onRegenerateWithModel: (modelId: string, options?: RegenerateModelOptions) => void;
     regenerateClaudeEffort: RegenerateClaudeEffort;
     regenerateAntigravityThinking: AntigravityThinking;
+    regenerateMuseEffort: MuseEffort;
+    /** Muse Code 未サインインのエラー吹き出しからサインインの小窓を開く（親が持つ） */
+    onOpenMuseLogin?: () => void;
     models: Model[];
     selectedModel: string;
     selectedModelProvider: ModelProvider;
     onGenerate: (msgId: string, turnId: string | null, turnIndex: number) => void;
+    /** このメッセージで、今の生成方式の AI 分析結果を保持しているチャットバブルの鍵（imageAnalysisTurnKey の規則） */
+    analysisTurnKeys?: string[];
+    /** チャットバブルの AI 分析結果の破棄（今の生成方式の分だけ） */
+    onDiscardAnalysis: (msgId: string, turnId: string | null, turnIndex: number) => void;
     /** turnKey は画像が属するチャットバブルのキー（`${msgId}::${turnId ?? turnIndex}`）。背景の手動選択に使う */
     onOpenImage: (att: ImageAttachment, msgId?: string, turnKey?: string) => void;
     /** 本文の画像記法行で表示した外部画像の拡大表示 */
@@ -444,10 +473,14 @@ const MessageItem = React.memo<MessageItemProps>(({
     onRegenerateWithModel,
     regenerateClaudeEffort,
     regenerateAntigravityThinking,
+    regenerateMuseEffort,
+    onOpenMuseLogin,
     models,
     selectedModel,
     selectedModelProvider,
     onGenerate,
+    analysisTurnKeys,
+    onDiscardAnalysis,
     onOpenImage,
     onOpenExternalImage,
     uiCatalog,
@@ -482,21 +515,23 @@ const MessageItem = React.memo<MessageItemProps>(({
     const [altModelId, setAltModelId] = useState('');
     const [altClaudeEffort, setAltClaudeEffort] = useState<RegenerateClaudeEffort>(regenerateClaudeEffort);
     const [altAntigravityThinking, setAltAntigravityThinking] = useState<AntigravityThinking>(regenerateAntigravityThinking);
+    const [altMuseEffort, setAltMuseEffort] = useState<MuseEffort>(regenerateMuseEffort);
     const altQuickChoices = models.filter(m => modelProviderOf(m) === selectedModelProvider);
     const altDetailChoices = models.filter(m => modelProviderOf(m) === altProvider);
     const altThinkingLevels = altProvider === 'antigravity'
         ? antigravityThinkingLevelsOf(altDetailChoices.find(m => m.id === altModelId))
         : [];
+    // Muse Code の推論の深さもそのモデルの efforts（サーバ正本）から出し、選べない値は一番低い段階へ落とす。
+    const altMuseEfforts = altProvider === 'muse'
+        ? museEffortsOf(altDetailChoices.find(m => m.id === altModelId))
+        : [];
+    const altMuseValue = normalizeRegenerateMuseEffort(altMuseEffort, altMuseEfforts);
     // そのモデルで選べないレベルは表示・送信とも Low へ落とす（保持値は useChat 側で維持）。
     const altThinkingValue = altThinkingLevels.length > 0
         ? normalizeAntigravityThinking(altAntigravityThinking, altThinkingLevels)
         : altAntigravityThinking;
-    const altProviderChoices: { value: ModelProvider; label: string }[] = [
-        { value: 'antigravity', label: 'Antigravity' },
-        { value: 'claude', label: 'Claude' },
-        { value: 'gemini', label: 'Gemini' },
-        { value: 'openai_compat', label: t(CHAT_INPUT_I18N_KEYS.providerOpenAICompat) },
-    ].filter(p => models.some(m => modelProviderOf(m) === p.value)) as { value: ModelProvider; label: string }[];
+    // 並びと表示名の正本は constants/providers.ts。モデルが 1 つも無い AI は出さない
+    const altProviderChoices = buildProviderOptions(uiCatalog, p => models.some(m => modelProviderOf(m) === p));
     // プロバイダ切替時の初期モデル。入力欄で選択中のモデルがそのプロバイダなら優先する。
     const altPickModelFor = (provider: ModelProvider): string => {
         const choices = models.filter(m => modelProviderOf(m) === provider);
@@ -683,6 +718,7 @@ const MessageItem = React.memo<MessageItemProps>(({
                                 // このバブルが進行中かどうかと、その段階（スピナー・段階文言の表示用）
                                 const turnStage = generating[`${msg.id}::${turn.turnId ?? turn.index}`];
                                 const isTurnGenerating = turnStage !== undefined;
+                                const hasTurnAnalysis = analysisTurnKeys?.includes(imageAnalysisTurnKey(turn.turnId, turn.index)) ?? false;
                                 // このTURNに紐づく生成画像（バブル直下へ表示）
                                 const turnAttachments = attachmentsByTurn.get(turn.index);
                                 const turnAttachmentRow = msg.id && turnAttachments && turnAttachments.length > 0 ? (
@@ -824,8 +860,9 @@ const MessageItem = React.memo<MessageItemProps>(({
                                     const audioDuration = ttsFinalAudioDuration(ttsIndex, msg.id, turn.turnId);
                                     const isFinalPlaying = ttsPlayingFinalKey === turnActiveKey;
                                     const noticeHere = ttsNotice !== null && ttsNotice.targetKey === turnActiveKey;
-                                    // 同一応答内の相互排他（要件9.7）: 同じ応答の他の実行中は開始できない。
-                                    const otherActive = ttsActiveMessageIds.has(msg.id) && !isTurnReading;
+                                    // 同じ音声の重複開始の拒否（要件9.7）: 同じ応答の全体読み上げ中は、その中のバブルを
+                                    // 開始できない。同じ応答の別のバブルが生成中でも開始できる（再生は順番待ちになる）。
+                                    const otherActive = ttsActiveKeys.has(ttsMessageActiveKey(msg.id)) && !isTurnReading;
                                     return (
                                         <>
                                             {noticeHere && (
@@ -888,6 +925,18 @@ const MessageItem = React.memo<MessageItemProps>(({
                                 const generateButtonRow = (canUseComfyUI || ttsTurnButtons !== null) && msg.id && sessionId && !isLoading ? (
                                     <div className="mt-1.5 flex justify-end items-center gap-1.5">
                                         {ttsTurnButtons}
+                                        {/* AI分析破棄（今の生成方式の保持があり、生成中でないときだけ押せる） */}
+                                        {canUseComfyUI && (
+                                            <button
+                                                onClick={() => onDiscardAnalysis(msg.id!, turn.turnId, turn.index)}
+                                                disabled={isTurnGenerating || !hasTurnAnalysis}
+                                                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-fg bg-media-btn border border-image-gen-edge hover:brightness-110 rounded-full shadow-sm transition disabled:opacity-40 disabled:cursor-not-allowed"
+                                                title={t(MESSAGE_LIST_I18N_KEYS.imageAnalysisDiscardTitle)}
+                                            >
+                                                <Eraser size={14} className="text-image-gen-icon" />
+                                                <span>{t(MESSAGE_LIST_I18N_KEYS.imageAnalysisDiscard)}</span>
+                                            </button>
+                                        )}
                                         {canUseComfyUI && (
                                             <button
                                                 onClick={() => onGenerate(msg.id!, turn.turnId, turn.index)}
@@ -1009,6 +1058,7 @@ const MessageItem = React.memo<MessageItemProps>(({
                                                 setAltModelId(altPickModelFor(selectedModelProvider));
                                                 setAltClaudeEffort(regenerateClaudeEffort);
                                                 setAltAntigravityThinking(regenerateAntigravityThinking);
+                                                setAltMuseEffort(regenerateMuseEffort);
                                                 setAltDetailOpen(false);
                                                 setAltModelOpen(true);
                                             }}
@@ -1061,6 +1111,21 @@ const MessageItem = React.memo<MessageItemProps>(({
                                                             ))}
                                                         </select>
                                                     )}
+                                                    {altProvider === 'muse' && altMuseEfforts.length > 0 && (
+                                                        <select
+                                                            value={altMuseValue}
+                                                            onChange={(e) => setAltMuseEffort(normalizeRegenerateMuseEffort(e.target.value, altMuseEfforts))}
+                                                            className={ALT_MODEL_SELECT_CLASS}
+                                                            title={t(CHAT_INPUT_I18N_KEYS.museEffort)}
+                                                            aria-label={t(CHAT_INPUT_I18N_KEYS.museEffort)}
+                                                        >
+                                                            {altMuseEfforts.map(effort => {
+                                                                // 訳語の無い段階（本体の更新で増えたもの）は値をそのまま出す
+                                                                const key = MUSE_EFFORT_I18N_KEY_BY_VALUE[effort];
+                                                                return <option key={effort} value={effort}>{key ? t(key) : effort}</option>;
+                                                            })}
+                                                        </select>
+                                                    )}
                                                     {altProvider === 'antigravity' && altThinkingLevels.length > 0 && (
                                                         <select
                                                             value={altThinkingValue}
@@ -1103,6 +1168,7 @@ const MessageItem = React.memo<MessageItemProps>(({
                                                         onRegenerateWithModel(altModelId, {
                                                             claudeEffort: altClaudeEffort,
                                                             antigravityThinking: altThinkingValue,
+                                                            museEffort: altMuseValue,
                                                         });
                                                     } else {
                                                         onRegenerateWithModel(altModelId);
@@ -1241,6 +1307,16 @@ const MessageItem = React.memo<MessageItemProps>(({
                     </div>
                 );
             })()}
+            {/* Muse Code 未サインインのエラーなら、吹き出しのすぐ下からサインインの小窓を開ける */}
+            {msg.errorType && msg.content === MUSE_LOGIN_REQUIRED_ERROR_KEY && onOpenMuseLogin && (
+                <button
+                    type="button"
+                    onClick={onOpenMuseLogin}
+                    className="self-start ml-1 px-3 py-1.5 text-xs rounded border border-line-strong text-fg hover:bg-surface-2 transition-colors"
+                >
+                    {resolveMessage(uiCatalog, CHAT_VIEW_I18N_KEYS.errorMuseSignIn, CHAT_VIEW_TEXT_FALLBACK_JA[CHAT_VIEW_I18N_KEYS.errorMuseSignIn])}
+                </button>
+            )}
         </div>
     );
 });
@@ -1248,6 +1324,7 @@ MessageItem.displayName = 'MessageItem';
 
 export const MessageList: React.FC<MessageListProps> = ({
     messages,
+    active = true,
     settings,
     editingState,
     onEditStart,
@@ -1258,6 +1335,8 @@ export const MessageList: React.FC<MessageListProps> = ({
     onRegenerateWithModel,
     regenerateClaudeEffort,
     regenerateAntigravityThinking,
+    regenerateMuseEffort,
+    onOpenMuseLogin,
     models,
     selectedModel,
     selectedModelProvider,
@@ -1271,6 +1350,7 @@ export const MessageList: React.FC<MessageListProps> = ({
     actionChoices = null,
     selectedChoice = null,
     imageGenEnabled = false,
+    imageBackend = null,
     ttsEnabled = false,
     ttsEmojiList = [],
     getTTSPresetVoiceDesign,
@@ -1471,6 +1551,17 @@ export const MessageList: React.FC<MessageListProps> = ({
     const lastAgentScrollRef = useRef<{ sessionId: string | null | undefined; count: number; content: string } | null>(null);
     // 直前のコミットまで編集中だったセッション。編集の保存による本文変化を見分けるために使う。
     const editingSessionRef = useRef<{ sessionId: string | null | undefined } | null>(null);
+    // セッション画面が隠れている間（ほかの画面を開いている間）はスクロールが効かないため、
+    // そのときの位置合わせは保留し、表示されたときに 1 回だけ行う。
+    const alignTo = useDeferredAlign<'end' | 'last'>(active, (target) => {
+        if (target === 'end') {
+            messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+            return;
+        }
+        containerRef.current
+            ?.querySelector('[data-msg-last="true"]')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
     useEffect(() => {
         const last = messages[messages.length - 1];
         // 編集の保存で本文が変わっただけなら、編集していたバブルの位置に留めるため動かさない。
@@ -1483,15 +1574,13 @@ export const MessageList: React.FC<MessageListProps> = ({
         }
         if (last?.role !== 'agent') {
             lastAgentScrollRef.current = null;
-            messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+            alignTo('end');
             return;
         }
         const prev = lastAgentScrollRef.current;
         if (prev && prev.sessionId === sessionId && prev.count === messages.length && prev.content === last.content) return;
         lastAgentScrollRef.current = { sessionId, count: messages.length, content: last.content };
-        containerRef.current
-            ?.querySelector('[data-msg-last="true"]')
-            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        alignTo('last');
         // 編集の開始・取り消しでは動かさないため、editingState は発火契機にしない。
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [messages, sessionId]);
@@ -1520,6 +1609,32 @@ export const MessageList: React.FC<MessageListProps> = ({
             } catch { /* 無視 */ }
         })();
     }, [sessionId, backendUrl, canUseComfyUI]);
+
+    // AI 分析結果の保持状況（サーバーが今選んでいる生成方式の分）。破棄ボタンの押せる・押せないに使う。
+    // 取れないときは保持なしとして扱う（破棄ボタンは押せないだけで、画像生成には影響しない）。
+    const [imageAnalysis, setImageAnalysis] = useState<ImageAnalysisStatus | null>(null);
+    // 取り直しの途中でセッションが切り替わったら、古いセッションの結果で上書きしない。
+    const sessionIdRef = useRef(sessionId);
+    sessionIdRef.current = sessionId;
+    const refreshImageAnalysis = useStableCallback(async () => {
+        if (!sessionId || !canUseComfyUI) {
+            setImageAnalysis(null);
+            return;
+        }
+        const requestedSessionId = sessionId;
+        try {
+            const status = await getImageAnalysisStatus(backendUrl, requestedSessionId);
+            if (!disposedRef.current && sessionIdRef.current === requestedSessionId) setImageAnalysis(status);
+        } catch {
+            if (!disposedRef.current && sessionIdRef.current === requestedSessionId) setImageAnalysis(null);
+        }
+    });
+
+    // セッション変更・生成方式の切り替え時に保持状況を読み込む。
+    useEffect(() => {
+        setImageAnalysis(null);
+        void refreshImageAnalysis();
+    }, [sessionId, backendUrl, canUseComfyUI, imageBackend, refreshImageAnalysis]);
 
     // IntersectionObserver: チャットバブル（TURN）の可視判定
     useEffect(() => {
@@ -1764,10 +1879,12 @@ export const MessageList: React.FC<MessageListProps> = ({
         } finally {
             if (!disposedRef.current) {
                 updateGeneratingStage(key, null);
+                // 分析が保持されたかを反映する（分析後に生成で失敗しても保持は残るため、成否を問わず取り直す）。
+                void refreshImageAnalysis();
             }
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [backendUrl, showToast, uiCatalog, updateGeneratingStage]);
+    }, [backendUrl, showToast, uiCatalog, updateGeneratingStage, refreshImageAnalysis]);
 
     // 画像生成ハンドラ（手動押下: 投入 → 完了待ち）
     const handleGenerate = useCallback(async (messageId: string, turnId: string | null, turnIndex: number) => {
@@ -1922,6 +2039,20 @@ export const MessageList: React.FC<MessageListProps> = ({
         }
     };
 
+    // チャットバブルの AI 分析結果を破棄する（サーバーが今選んでいる生成方式の分だけ。もう一方は残る）。
+    const handleDiscardAnalysis = async (messageId: string, turnId: string | null, turnIndex: number) => {
+        if (!sessionId) return;
+        try {
+            await deleteImageAnalysis(backendUrl, sessionId, messageId, turnId, turnIndex);
+        } catch (e: any) {
+            console.error('[Frontend] Image-analysis discard failed:', e);
+            if (!disposedRef.current) {
+                showToast(t(MESSAGE_LIST_I18N_KEYS.imageAnalysisDiscardFailed));
+            }
+        }
+        await refreshImageAnalysis();
+    };
+
     // React.memo化したMessageItemに渡すコールバックの参照を安定化する
     // （親の再レンダーで関数が再生成されてもmemoが壊れないようにする）
     const stableOnEditStart = useStableCallback(onEditStart);
@@ -1931,6 +2062,7 @@ export const MessageList: React.FC<MessageListProps> = ({
     const stableOnRegenerate = useStableCallback(onRegenerate);
     const stableOnRegenerateWithModel = useStableCallback(onRegenerateWithModel);
     const stableOnGenerate = useStableCallback(handleGenerate);
+    const stableOnDiscardAnalysis = useStableCallback(handleDiscardAnalysis);
     const stableOnOpenImage = useStableCallback(openExpandedImage);
     const stableOnOpenExternalImage = useStableCallback((url: string, alt: string) => setExpandedExternalImage({ url, alt }));
     const closeExternalImage = () => setExpandedExternalImage(null);
@@ -2025,10 +2157,14 @@ export const MessageList: React.FC<MessageListProps> = ({
                     onRegenerateWithModel={stableOnRegenerateWithModel}
                     regenerateClaudeEffort={regenerateClaudeEffort}
                     regenerateAntigravityThinking={regenerateAntigravityThinking}
+                    regenerateMuseEffort={regenerateMuseEffort}
+                    onOpenMuseLogin={onOpenMuseLogin}
                     models={models}
                     selectedModel={selectedModel}
                     selectedModelProvider={selectedModelProvider}
                     onGenerate={stableOnGenerate}
+                    analysisTurnKeys={msg.id ? imageAnalysis?.turns[msg.id] : undefined}
+                    onDiscardAnalysis={stableOnDiscardAnalysis}
                     onOpenImage={stableOnOpenImage}
                     onOpenExternalImage={stableOnOpenExternalImage}
                     uiCatalog={uiCatalog}

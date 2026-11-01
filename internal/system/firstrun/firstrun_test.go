@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"alslime/internal/config"
+	"alslime/internal/domain/configeditor"
 )
 
 func TestEnsure_空ワークスペースに一式を生成する(t *testing.T) {
@@ -356,6 +357,22 @@ func TestDefaultContent_初回書き出しと同一内容を返す(t *testing.T)
 		}
 		if !bytes.Equal(got, written) {
 			t.Errorf("%s の DefaultContent が初回書き出しの内容と一致しない", rel)
+		}
+	}
+}
+
+// 「デフォルトに戻す」を出す指示ファイルは、すべて同梱デフォルトを持っていなければならない。
+func TestDefaultContent_AIプロバイダ指示は同梱デフォルトを持つ(t *testing.T) {
+	for _, p := range configeditor.ProviderInstructions() {
+		_, err := DefaultContent(p.File)
+		if p.NoDefault {
+			if err == nil {
+				t.Errorf("%s は同梱デフォルトがあるのに NoDefault になっている", p.ID)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s (%s) の同梱デフォルトが無い: %v", p.ID, p.File, err)
 		}
 	}
 }

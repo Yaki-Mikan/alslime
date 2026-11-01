@@ -20,7 +20,7 @@ type NativeSweeper interface {
 	// SweepNative は正本から到達できず古いネイティブ履歴を削除する（定期掃除用）。
 	SweepNative(cutoff time.Time) (removedFiles int, removedDirs int)
 	// SweepSessionNatives は削除された 1 セッションのネイティブを即時掃除する。
-	SweepSessionNatives(geminiID, claudeID, antigravityID string)
+	SweepSessionNatives(geminiID, claudeID, antigravityID, museID string)
 }
 
 // SidecarRemover はセッション削除時の sidecar 連動削除境界（sessionapi と同形）。
@@ -62,6 +62,20 @@ type CoreDeps struct {
 	ResolveGeminiExe      func() (string, error)
 	ResolveClaudeExe      func() (string, error)
 	ResolveAntigravityExe func() (string, error)
+	// ResolveMuseExe は Muse Code 本体の実行パス解決（設定のフォルダー優先→既定フォルダー）。
+	ResolveMuseExe func() (string, error)
+	// RecordMuseUsage は Muse Code の送信結果に含まれる利用状況の保存口（nil 可 = 保存しない）。
+	// 実装は公開側（system/museusage）。
+	RecordMuseUsage func(MuseUsage)
+	// MuseContributorMode は Muse Code を起動するたびに Contributor Mode を ON にするかを返す
+	//（nil 可 = OFF）。実装は公開側（グローバル設定）。
+	MuseContributorMode func() bool
+	// MuseResponseViaFile は Muse Code の応答をファイル出力で受け取るかを返す
+	//（nil 可 = 標準出力）。実装は公開側（グローバル設定）。
+	MuseResponseViaFile func() bool
+	// MuseModelEfforts は Muse Code のモデルで選べる推論の深さの段階を返す
+	//（nil 可 = --effort を付けない）。実装は公開側（本体から取得したモデル一覧）。
+	MuseModelEfforts func(model string) []string
 	// ExtraAliases はユーザー定義 Gemini Thinking エイリアス（nil 可）。
 	ExtraAliases func() map[string]ThinkingAlias
 	// NewID はセッション/ジョブ ID の払い出し。

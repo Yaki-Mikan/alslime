@@ -17,7 +17,7 @@ import { BACKEND_URL } from '../../api/base-url';
 import { resolveMessage, type I18NCatalog } from '../../api/i18n';
 import { API_PROVIDERS_TEXT_FALLBACK_JA, COMMON_I18N_KEYS, COMMON_TEXT_FALLBACK_JA, SETTINGS_I18N_KEYS, SETTINGS_TEXT_FALLBACK_JA } from '../../constants/i18n';
 import { getModelProvider, modelProviderOf, type Model, type ModelProvider } from '../../hooks/useChat';
-import { openAICompatLabel } from '../../constants/providers';
+import { MODEL_PROVIDERS, cliProviderLabel, openAICompatLabel } from '../../constants/providers';
 
 interface Props {
     isOpen: boolean;
@@ -27,14 +27,14 @@ interface Props {
     onSaved?: () => void;
 }
 
-const PROVIDER_SECTIONS: { provider: ModelProvider; label: string; color: string; hintKey?: string }[] = [
-    { provider: 'antigravity', label: 'Antigravity', color: 'text-accent' },
-    { provider: 'claude', label: 'Claude', color: 'text-accent' },
-    { provider: 'gemini', label: 'Gemini', color: 'text-accent' },
-    // openai_compat のモデル追加は接続先管理の接続テスト（ピッカー）から行う。
-    // API の名前は製品名ではないので、表示時に表示言語の文言表から引く（label はその予備）
-    { provider: 'openai_compat', label: 'API (OpenAI-compatible)', color: 'text-ok', hintKey: 'modelListEditor.openaiCompatHint' },
-];
+// 並びと表示名は constants/providers.ts から引く。
+// openai_compat のモデル追加は接続先管理の接続テスト（ピッカー）から行う。
+// API の名前は製品名ではないので、表示時に表示言語の文言表から引く（label はその予備）
+const PROVIDER_SECTIONS: { provider: ModelProvider; label: string; color: string; hintKey?: string }[] = MODEL_PROVIDERS.map(provider => (
+    provider === 'openai_compat'
+        ? { provider, label: 'API (OpenAI-compatible)', color: 'text-ok', hintKey: 'modelListEditor.openaiCompatHint' }
+        : { provider, label: cliProviderLabel(provider), color: 'text-accent' }
+));
 
 type PingState = { status: 'running' } | { status: 'success' | 'failure'; message: string };
 
@@ -85,12 +85,19 @@ export const ModelListEditorModal: React.FC<Props> = ({ isOpen, onClose, uiCatal
             .catch(() => setError(t(SETTINGS_I18N_KEYS.modelEditorLoadError)));
     }, [isOpen]);
 
-    // apierror 形式（{ error, messageKey }）を利用者向け文言へ解決する。
+    // apierror 形式（{ error, messageKey, details }）を利用者向け文言へ解決する。
+    // 保存時検証で特定の行が原因なら、文言の次の行に原因のモデルを添える。
     const resolveApiError = (err: unknown, fallbackKey: string): string => {
-        const data = (err as { response?: { data?: { error?: string; messageKey?: string } } })?.response?.data;
+        const data = (err as {
+            response?: { data?: { error?: string; messageKey?: string; details?: { modelId?: string; modelName?: string } } };
+        })?.response?.data;
         const key = data?.messageKey || data?.error;
-        if (key) return resolveMessage(uiCatalog, key, t(fallbackKey));
-        return t(fallbackKey);
+        const message = key ? resolveMessage(uiCatalog, key, t(fallbackKey)) : t(fallbackKey);
+        const modelId = data?.details?.modelId;
+        const modelName = data?.details?.modelName;
+        const model = modelName && modelId ? `${modelName}（${modelId}）` : modelName || modelId;
+        if (!model) return message;
+        return `${message}\n${formatText(t(SETTINGS_I18N_KEYS.modelEditorErrorModel), { model })}`;
     };
 
     // 実効プロバイダ。明示選択を優先し、自動判定選択時はIDプレフィックスから推定する。
@@ -244,7 +251,7 @@ export const ModelListEditorModal: React.FC<Props> = ({ isOpen, onClose, uiCatal
 
                 <div className="p-5 space-y-5 overflow-y-auto custom-scrollbar">
                     {error && (
-                        <p className="text-sm text-danger bg-danger/10 border border-danger/40 rounded px-3 py-2">{error}</p>
+                        <p className="text-sm text-danger bg-danger/10 border border-danger/40 rounded px-3 py-2 whitespace-pre-line break-all">{error}</p>
                     )}
 
                     {/* プロバイダ毎の現在リスト */}

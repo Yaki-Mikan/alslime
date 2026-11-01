@@ -230,7 +230,7 @@ export const IntegratedGenerateTestSection: React.FC<Props> = ({
         ? leftCharacterName
         : (charDirectMode ? '' : getCharDirName(selectedCharacter));
 
-    // 生成（API サービスでは途中経過を受けて画像を差し替え、final で確定する）
+    // 生成（API サービスでは final で確定する。途中経過が届いたときだけ画像を差し替える）
     const handleGenerate = useCallback(async () => {
         if (!isApi && !selectedTemplate) return;
         setIsGenerating(true);

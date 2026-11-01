@@ -16,6 +16,7 @@
 //	GET    /defaults
 //	POST   /defaults                                   body { categoryId, templateName }
 //	GET    /initial-content/{categoryId}
+//	POST   /provider-instruction/{providerId}/reset
 //	POST   /comfy-directive/{directiveId}/reset
 //	GET    /configgen-instructions
 //	GET    /configgen-instruction/{instructionId}
@@ -65,10 +66,11 @@ func Register(mux *http.ServeMux, svc *domain.Service, gate coreapi.FeatureGate)
 	mux.HandleFunc(http.MethodGet+" "+base+routeInitialContent, handleInitialContent(svc))
 
 	// AIプロバイダ指示ファイル（設計 §8）。編集のみ許可の固定ファイルのため、
-	// GET（一覧・内容）と POST（上書き保存）だけを登録する。DELETE は登録しない。
+	// GET（一覧・内容）と POST（上書き保存・デフォルトへ戻す）だけを登録する。DELETE は登録しない。
 	mux.HandleFunc(http.MethodGet+" "+base+routeProviderInstructions, handleListProviderInstructions(svc))
 	mux.HandleFunc(http.MethodGet+" "+base+routeProviderInstruction, handleGetProviderInstruction(svc))
 	mux.HandleFunc(http.MethodPost+" "+base+routeProviderInstruction, handleSaveProviderInstruction(svc))
+	mux.HandleFunc(http.MethodPost+" "+base+routeProviderInstructionReset, handleResetProviderInstruction(svc))
 
 	// タグ判定指示ファイル（設計 §9）。D 分類のため gate を通す（フロントの
 	// 出し分けに頼らず API 側でも tier を判定する）。こちらも GET/POST のみ。
@@ -341,6 +343,30 @@ func handleSaveProviderInstruction(svc *domain.Service) http.HandlerFunc {
 			return
 		}
 		writeJSON(w, successResponse{Success: true})
+	}
+}
+
+// handleResetProviderInstruction は指示ファイルを同梱デフォルトの内容へ上書きし、
+// 復元後の本文を返す（タグ判定指示の reset と同じ流儀）。
+// 同梱デフォルトを持たない項目（NoDefault）は firstrun が見つけられず 404 になる。
+func handleResetProviderInstruction(svc *domain.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p, ok := domain.FindProviderInstruction(r.PathValue(pathParamProviderID))
+		if !ok {
+			writeError(w, domain.ErrUnknownProviderInstruction)
+			return
+		}
+		data, err := firstrun.DefaultContent(p.File)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		content := string(data)
+		if err := svc.WriteProviderInstruction(p.ID, content); err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, contentResponse{Content: content})
 	}
 }
 

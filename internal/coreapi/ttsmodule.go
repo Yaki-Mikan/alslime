@@ -91,6 +91,8 @@ type TTSPlanResponse struct {
 	ResponseFormat      string        `json:"responseFormat"`
 	ChunkSilenceSeconds float64       `json:"chunkSilenceSeconds"`
 	SaveMergedAudio     bool          `json:"saveMergedAudio"`
+	// NumSteps は生成のステップ数。0 は未指定（合成時に全体設定の値を使う）。
+	NumSteps int `json:"numSteps,omitempty"`
 	// Narrator は地の文ナレーター読みの適用情報。地の文ナレーター読みが有効かつ
 	// ナレーター用Voiceが設定済みのときのみ非 nil。未設定のときは nil のままとし、
 	// 既定の動作（そのTURNのキャラクターのVoiceで読む）に落ちる（要件4章）。
@@ -106,6 +108,8 @@ type TTSSynthesizeRequest struct {
 	CfgScaleSpeaker float64 `json:"cfgScaleSpeaker,omitempty"`
 	Speed           float64 `json:"speed,omitempty"`
 	ResponseFormat  string  `json:"responseFormat,omitempty"`
+	// NumSteps は生成のステップ数。0 は未指定（全体設定の値を使う）。
+	NumSteps int `json:"numSteps,omitempty"`
 }
 
 // TTSChunk は完成した1チャンク（個別に完結した音声ファイル）。

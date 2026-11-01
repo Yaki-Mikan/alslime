@@ -28,9 +28,12 @@ import {
     SSRP_TEXT_FALLBACK_JA,
     CLAUDE_EFFORT_I18N_KEY_BY_VALUE,
     ANTIGRAVITY_THINKING_I18N_KEY_BY_VALUE,
+    MUSE_EFFORT_I18N_KEY_BY_VALUE,
 } from '../../constants/i18n';
 import { CLAUDE_EFFORT_VALUES } from '../../constants/claude';
-import { cliProviderLabel } from '../../constants/providers';
+import { museEffortOptions, museEffortsOf, normalizeMuseEffort } from '../../constants/muse';
+import { CLI_PROVIDERS, cliProviderLabel } from '../../constants/providers';
+import { cliFound as cliFoundIn } from '../common/modelSelection';
 import {
     DEFAULT_ANTIGRAVITY_THINKING,
     antigravityThinkingLevelsOf,
@@ -43,7 +46,8 @@ import type { TempCharacterImportHandle, TempImportItem } from '../../hooks/useT
 import { collectSpeakers, type SpeakerEntry, type SpeakerSourceMessage } from '../../lib/tempCharacterSpeakers';
 import type { TempCharacter } from '../../api/datetime-presets';
 
-const PROVIDERS: ModelProvider[] = ['antigravity', 'claude', 'gemini'];
+/** 選べる AI（実行ファイルを持つもの。並びの正本は constants/providers.ts） */
+const PROVIDERS: ModelProvider[] = CLI_PROVIDERS;
 const DEFAULT_TIMEOUT_MINUTES = 20;
 const POSITION_STORAGE_KEY = 'alslime.tempCharImport.pos';
 
@@ -160,13 +164,15 @@ export const TempCharacterImportModal: React.FC<TempCharacterImportModalProps> =
         }
     }, [isOpen, backendUrl, templateLocale]);
 
-    const cliFound = (p: ModelProvider): boolean => {
-        const entry = cliStatus.find(c => c.id === p);
-        return entry ? entry.status === 'ok' : true;
-    };
+    const cliFound = (p: ModelProvider): boolean => cliFoundIn(cliStatus, p);
     const providerModels = useMemo(() => models.filter(m => modelProviderOf(m) === provider), [models, provider]);
     // 選択中のモデルがプロバイダの一覧に無ければ先頭を使う（派生値。state は変えない）
     const effectiveModel = providerModels.some(m => m.id === model) ? model : (providerModels[0]?.id || '');
+    // Muse Code の推論の深さの選択肢は選択中モデルの efforts（サーバ正本）から出す。
+    const museEfforts = useMemo(
+        () => (provider === 'muse' ? museEffortsOf(providerModels.find(m => m.id === effectiveModel)) : []),
+        [provider, providerModels, effectiveModel]
+    );
     const thinkingLevels = useMemo(
         () => (provider === 'antigravity' ? antigravityThinkingLevelsOf(providerModels.find(m => m.id === effectiveModel)) : []),
         [provider, providerModels, effectiveModel]
@@ -191,6 +197,7 @@ export const TempCharacterImportModal: React.FC<TempCharacterImportModalProps> =
         model: effectiveModel,
         claudeEffort: provider === 'claude' ? effort : undefined,
         antigravityThinking: provider === 'antigravity' ? effectiveThinking : undefined,
+        museEffort: provider === 'muse' ? effort : undefined,
         timeoutMinutes,
         locale,
         settingTemplate: selectedTemplateInfo?.kind === 'setting' ? selectedTemplateInfo.name : undefined,
@@ -328,6 +335,16 @@ export const TempCharacterImportModal: React.FC<TempCharacterImportModalProps> =
                             <select value={effort} disabled={running} onChange={e => setEffort(e.target.value)} className={inputCls}>
                                 {CLAUDE_EFFORT_VALUES.map(v => (
                                     <option key={v} value={v}>{resolveMessage(uiCatalog, CLAUDE_EFFORT_I18N_KEY_BY_VALUE[v] || '', v || 'CLI default')}</option>
+                                ))}
+                            </select>
+                        </div>
+                    )}
+                    {provider === 'muse' && (
+                        <div>
+                            <label className={labelCls}>{t(SSRP_I18N_KEYS.tempImportEffort)}</label>
+                            <select value={normalizeMuseEffort(effort, museEfforts)} disabled={running} onChange={e => setEffort(e.target.value)} className={inputCls}>
+                                {museEffortOptions(museEfforts).map(v => (
+                                    <option key={v} value={v}>{resolveMessage(uiCatalog, MUSE_EFFORT_I18N_KEY_BY_VALUE[v] || '', v || 'CLI default')}</option>
                                 ))}
                             </select>
                         </div>

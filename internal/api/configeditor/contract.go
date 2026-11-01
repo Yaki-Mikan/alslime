@@ -20,10 +20,12 @@ const (
 	pathParamTemplateName = "name"
 
 	// AIプロバイダ指示ファイル（固定ファイル種別。設計 §8）。
-	// 編集のみ許可のため GET/POST だけを登録し、DELETE ルートは存在させない。
-	routeProviderInstructions = "/provider-instructions"
-	routeProviderInstruction  = "/provider-instruction/{providerId}"
-	pathParamProviderID       = "providerId"
+	// 編集のみ許可のため GET/POST だけを登録し、DELETE ルートは存在させない
+	// （reset は同梱デフォルトでの上書き）。
+	routeProviderInstructions     = "/provider-instructions"
+	routeProviderInstruction      = "/provider-instruction/{providerId}"
+	routeProviderInstructionReset = "/provider-instruction/{providerId}/reset"
+	pathParamProviderID           = "providerId"
 
 	// タグ判定指示ファイル（固定ファイル機構の流用。設計 §9）。
 	// D 分類のため FeatureComfyUI の gate を通す。こちらも GET/POST のみ

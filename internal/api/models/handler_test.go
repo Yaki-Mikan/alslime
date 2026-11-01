@@ -145,11 +145,28 @@ func TestPostUserValidatesAndSaves(t *testing.T) {
 func TestPostUserRejectsBuiltInConflict(t *testing.T) {
 	mux := newTestMux(&fakeStore{}, &fakeEngine{})
 
-	body := strings.NewReader(`{"added":[{"id":"gemini-2.5-flash"}]}`)
+	body := strings.NewReader(`{"added":[{"id":"gemini-2.5-flash","name":"重複した名前"}]}`)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/models/user", body))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	// 原因のモデルを画面で示せるよう、details に ID と名前が載る。
+	var resp struct {
+		MessageKey string `json:"messageKey"`
+		Details    struct {
+			ModelID   string `json:"modelId"`
+			ModelName string `json:"modelName"`
+		} `json:"details"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v body=%s", err, rec.Body.String())
+	}
+	if resp.MessageKey != "error.modelIdConflictsBuiltIn" {
+		t.Errorf("messageKey = %q", resp.MessageKey)
+	}
+	if resp.Details.ModelID != "gemini-2.5-flash" || resp.Details.ModelName != "重複した名前" {
+		t.Errorf("details = %+v", resp.Details)
 	}
 }
 

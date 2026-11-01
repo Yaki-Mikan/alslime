@@ -23,7 +23,7 @@ var (
 	ErrModelIDDuplicate = errors.New(i18n.KeyErrorModelIDDuplicate)
 	// ErrModelIDConflictsBuiltIn は内蔵デフォルトと同一 ID の追加。
 	ErrModelIDConflictsBuiltIn = errors.New(i18n.KeyErrorModelIDConflictsBuiltIn)
-	// ErrInvalidProvider は gemini / claude / antigravity / 空 以外の provider 指定。
+	// ErrInvalidProvider は gemini / claude / antigravity / muse / openai_compat / 空 以外の provider 指定。
 	ErrInvalidProvider = errors.New(i18n.KeyErrorInvalidModelProvider)
 	// ErrInvalidThinkingLevel は high / medium / low 以外の Thinking Level。
 	ErrInvalidThinkingLevel = errors.New(i18n.KeyErrorInvalidThinkingLevel)
@@ -38,6 +38,22 @@ var (
 	// ErrConnectionNotFound は存在しない接続先 ID の指定。
 	ErrConnectionNotFound = errors.New(i18n.KeyUserModelsErrorConnectionNotFound)
 )
+
+// RowError は保存時検証で特定の行が原因のエラー。画面で原因のモデルを示すため、
+// その行の ID と名前を持つ。errors.Is は元のエラーで判定できる。
+type RowError struct {
+	Err       error
+	ModelID   string
+	ModelName string
+}
+
+func (e *RowError) Error() string { return e.Err.Error() }
+
+func (e *RowError) Unwrap() error { return e.Err }
+
+func rowError(m models.UserModel, err error) error {
+	return &RowError{Err: err, ModelID: m.ID, ModelName: m.Name}
+}
 
 // IsValidationError は err が保存時検証エラー（BadRequest 相当）かどうかを返す。
 func IsValidationError(err error) bool {
@@ -172,25 +188,25 @@ func validate(data usermodelsstore.Data, connectionExists func(string) (bool, er
 		// openai_compat 行は重複判定より前に ID をサーバー正規化する
 		//（クライアントが異なる ID を送ってもエラーにせず上書き）。
 		if err := normalizeOpenAICompatRow(&m, connectionExists); err != nil {
-			return usermodelsstore.Data{}, err
+			return usermodelsstore.Data{}, rowError(m, err)
 		}
 
 		if m.ID == "" {
-			return usermodelsstore.Data{}, ErrModelIDRequired
+			return usermodelsstore.Data{}, rowError(m, ErrModelIDRequired)
 		}
 		if m.Provider != "" {
 			if _, ok := models.ParseKind(m.Provider); !ok {
-				return usermodelsstore.Data{}, ErrInvalidProvider
+				return usermodelsstore.Data{}, rowError(m, ErrInvalidProvider)
 			}
 		}
 		if seen[m.ID] {
-			return usermodelsstore.Data{}, ErrModelIDDuplicate
+			return usermodelsstore.Data{}, rowError(m, ErrModelIDDuplicate)
 		}
 		if builtin[m.ID] {
-			return usermodelsstore.Data{}, ErrModelIDConflictsBuiltIn
+			return usermodelsstore.Data{}, rowError(m, ErrModelIDConflictsBuiltIn)
 		}
 		if err := validateThinking(m); err != nil {
-			return usermodelsstore.Data{}, err
+			return usermodelsstore.Data{}, rowError(m, err)
 		}
 		seen[m.ID] = true
 		added = append(added, m)

@@ -23,18 +23,22 @@ import { TagJudgeProviderFields, type TagJudgeProviderValues } from './TagJudgeP
 import { BackendTabs, type BackendSelection } from './BackendTabs';
 import { normalizeApiService, normalizeImageBackend } from './apiservice/services';
 import { normalizeClaudeEffort } from '../../constants/claude';
-import { DEFAULT_ANTIGRAVITY_THINKING, normalizeAntigravityThinking } from '../../constants/antigravity';
+import { cleanMuseEffort } from '../../constants/muse';
+import { normalizeAntigravityThinking } from '../../constants/antigravity';
 import { createComfyUIText } from './i18n';
 import type { I18NCatalog } from '../../api/i18n';
 
 /** config の tagJudge* 欄と部品の値の相互変換。 */
 const tagJudgeValuesFromConfig = (config: ComfyUIConfig): TagJudgeProviderValues => ({
-    provider: config.tagJudgeProvider || 'antigravity',
-    geminiModel: config.tagJudgeGeminiModel || 'gemini-3-flash-preview',
-    claudeModel: config.tagJudgeClaudeModel || 'claude-sonnet-4-6',
+    // 既定値はサーバーが埋めて返す（画面に写しを持たない）。
+    provider: config.tagJudgeProvider,
+    geminiModel: config.tagJudgeGeminiModel,
+    claudeModel: config.tagJudgeClaudeModel,
     claudeEffort: normalizeClaudeEffort(config.tagJudgeClaudeEffort),
-    antigravityModel: config.tagJudgeAntigravityModel || 'antigravity',
+    antigravityModel: config.tagJudgeAntigravityModel,
     antigravityThinking: normalizeAntigravityThinking(config.tagJudgeAntigravityThinking),
+    museModel: config.tagJudgeMuseModel,
+    museEffort: cleanMuseEffort(config.tagJudgeMuseEffort),
     openAICompatModel: config.tagJudgeOpenAICompatModel || '',
 });
 
@@ -45,18 +49,10 @@ const tagJudgeConfigPatch = (values: TagJudgeProviderValues): Partial<ComfyUICon
     tagJudgeClaudeEffort: values.claudeEffort,
     tagJudgeAntigravityModel: values.antigravityModel,
     tagJudgeAntigravityThinking: values.antigravityThinking,
+    tagJudgeMuseModel: values.museModel,
+    tagJudgeMuseEffort: values.museEffort,
     tagJudgeOpenAICompatModel: values.openAICompatModel,
 });
-
-const defaultTagJudgeValues: TagJudgeProviderValues = {
-    provider: 'antigravity',
-    geminiModel: 'gemini-3-flash-preview',
-    claudeModel: 'claude-sonnet-4-6',
-    claudeEffort: '',
-    antigravityModel: 'antigravity',
-    antigravityThinking: DEFAULT_ANTIGRAVITY_THINKING,
-    openAICompatModel: '',
-};
 
 interface Props {
     backendUrl: string;
@@ -97,7 +93,8 @@ export const TagJudgeWorkflowPanel: React.FC<Props> = ({
     const [apiPresetDefault, setApiPresetDefault] = useState('');
     const [apiPresets, setApiPresets] = useState<NovelAIPreset[]>([]);
     const isApi = imageBackend === 'api';
-    const [tagJudgeValues, setTagJudgeValues] = useState<TagJudgeProviderValues>(defaultTagJudgeValues);
+    // 設定を読み込むまでは null（仮の値を持たず、読み込んだ値だけで分析AI 部品を出す）。
+    const [tagJudgeValues, setTagJudgeValues] = useState<TagJudgeProviderValues | null>(null);
     // 設定の読み込みが終わるまで分析AI 部品の自動補正（先頭自動選択等）で保存が走らないようにする。
     const [configLoaded, setConfigLoaded] = useState(false);
     const [ownTemplates, setOwnTemplates] = useState<TemplateInfo[]>([]);
@@ -187,6 +184,7 @@ export const TagJudgeWorkflowPanel: React.FC<Props> = ({
     // 分析AI・モデルの変更（部品の自動補正も含む）。tagJudge* の 7 キーは常にまとめて書く。
     const handleChangeTagJudge = useCallback((patch: Partial<TagJudgeProviderValues>) => {
         setTagJudgeValues((prev) => {
+            if (!prev) return prev;
             const next = { ...prev, ...patch };
             if (configLoaded) {
                 void persistPatch(tagJudgeConfigPatch(next));
@@ -272,14 +270,16 @@ export const TagJudgeWorkflowPanel: React.FC<Props> = ({
                 </h4>
             )}
             {/* 分析AI・モデル（画像生成設定モーダルと同じ部品。変更は即時保存） */}
-            <TagJudgeProviderFields
-                backendUrl={backendUrl}
-                uiCatalog={uiCatalog}
-                active={configLoaded}
-                values={tagJudgeValues}
-                onChange={handleChangeTagJudge}
-                stacked={stacked}
-            />
+            {tagJudgeValues && (
+                <TagJudgeProviderFields
+                    backendUrl={backendUrl}
+                    uiCatalog={uiCatalog}
+                    active={configLoaded}
+                    values={tagJudgeValues}
+                    onChange={handleChangeTagJudge}
+                    stacked={stacked}
+                />
+            )}
 
             <p className="text-xs text-fg-muted pt-1">{COMMON.MESSAGES.FORMAT_WORKFLOW_DESC}</p>
             <p className="text-xs text-fg-muted">{COMMON.MESSAGES.DIRECTIVE_MODE_DESC}</p>

@@ -7,6 +7,8 @@
  *   （結合音声のサーバー側無音挿入と同じ設定値を使う）
  * - finish() 後にキューが尽きたら onEnded を呼ぶ
  * - stop() で再生を即時停止し、未再生キューを破棄する（キャンセル。要件9.3）
+ * - held で作ると、チャンクを受け取り続けたまま activate() まで鳴らさない
+ *   （ほかの音が鳴っている間に押された読み上げを順番待ちにするため）
  */
 
 export interface TTSPlayerOptions {
@@ -18,6 +20,8 @@ export interface TTSPlayerOptions {
     // ownsUrls が真なら enqueue された objectURL はこのコントローラが所有し、
     // 再生終了・停止時に revoke する（使い捨てチャンク用。共有キャッシュのURLには使わない）。
     ownsUrls?: boolean;
+    // held が真なら activate() が呼ばれるまで再生を始めない（チャンクの受け取りと finish の印は受け付ける）。
+    held?: boolean;
 }
 
 export class TTSPlaybackController {
@@ -29,15 +33,39 @@ export class TTSPlaybackController {
     private started = false;
     private finished = false;
     private stopped = false;
+    private holding: boolean;
 
     constructor(opts: TTSPlayerOptions) {
         this.opts = opts;
+        this.holding = opts.held ?? false;
+    }
+
+    // held は activate() 待ちで、まだ鳴らしていないか。
+    get held(): boolean {
+        return this.holding;
+    }
+
+    // activate は順番待ちを解き、溜まっているチャンクから通常の規則で再生を始める。
+    activate(): void {
+        if (!this.holding || this.stopped) return;
+        this.holding = false;
+        if (this.finished) {
+            // 待っている間に生成が終わっていれば、溜まった分を鳴らし切る（無ければ即 onEnded）。
+            this.finished = false;
+            this.finish();
+            return;
+        }
+        if (this.queue.length >= Math.max(1, this.opts.startCount)) {
+            this.started = true;
+            void this.playNext(false);
+        }
     }
 
     // enqueue は完成チャンクの再生URL（objectURL 解決済み）を追加する。
     enqueue(url: string): void {
         if (this.stopped) return;
         this.queue.push(url);
+        if (this.holding) return;
         if (!this.started && this.queue.length >= Math.max(1, this.opts.startCount)) {
             this.started = true;
             void this.playNext(false);
@@ -51,6 +79,7 @@ export class TTSPlaybackController {
     finish(): void {
         if (this.stopped) return;
         this.finished = true;
+        if (this.holding) return;
         if (!this.started && this.queue.length > 0) {
             this.started = true;
             void this.playNext(false);

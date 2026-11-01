@@ -32,6 +32,7 @@ import { BACKEND_URL } from '../../../../api/base-url';
 import { resolveMessage, type I18NCatalog } from '../../../../api/i18n';
 import { SETTINGS_VIEW_I18N_KEYS, SETTINGS_VIEW_TEXT_FALLBACK_JA } from '../../../../constants/i18n';
 import { normalizeClaudeEffort } from '../../../../constants/claude';
+import { cleanMuseEffort } from '../../../../constants/muse';
 import { normalizeAntigravityThinking } from '../../../../constants/antigravity';
 import { BackendTabs, type BackendSelection } from '../../../comfyui/BackendTabs';
 import { TagJudgeProviderFields, type TagJudgeProviderValues } from '../../../comfyui/TagJudgeProviderFields';
@@ -61,12 +62,15 @@ interface Draft {
 const draftFromConfig = (config: ComfyUIConfig): Draft => ({
     connectionUrl: config.connectionUrl || 'http://127.0.0.1:8188',
     tagJudge: {
-        provider: config.tagJudgeProvider || 'antigravity',
-        geminiModel: config.tagJudgeGeminiModel || 'gemini-3-flash-preview',
-        claudeModel: config.tagJudgeClaudeModel || 'claude-sonnet-4-6',
+        // 分析AI の既定値はサーバーが埋めて返す（画面に写しを持たない）。
+        provider: config.tagJudgeProvider,
+        geminiModel: config.tagJudgeGeminiModel,
+        claudeModel: config.tagJudgeClaudeModel,
         claudeEffort: normalizeClaudeEffort(config.tagJudgeClaudeEffort),
-        antigravityModel: config.tagJudgeAntigravityModel || 'antigravity',
+        antigravityModel: config.tagJudgeAntigravityModel,
         antigravityThinking: normalizeAntigravityThinking(config.tagJudgeAntigravityThinking),
+        museModel: config.tagJudgeMuseModel,
+        museEffort: cleanMuseEffort(config.tagJudgeMuseEffort),
         openAICompatModel: config.tagJudgeOpenAICompatModel || '',
     },
     tagJudgeTimeoutSeconds: config.tagJudgeTimeoutSeconds ?? 180,
@@ -92,6 +96,8 @@ const patchFromDraft = (draft: Draft): Partial<ComfyUIConfig> => ({
     tagJudgeClaudeEffort: draft.tagJudge.claudeEffort,
     tagJudgeAntigravityModel: draft.tagJudge.antigravityModel,
     tagJudgeAntigravityThinking: draft.tagJudge.antigravityThinking,
+    tagJudgeMuseModel: draft.tagJudge.museModel,
+    tagJudgeMuseEffort: draft.tagJudge.museEffort,
     tagJudgeOpenAICompatModel: draft.tagJudge.openAICompatModel,
     tagJudgeTimeoutSeconds: draft.tagJudgeTimeoutSeconds,
     directiveMode: draft.directiveMode,

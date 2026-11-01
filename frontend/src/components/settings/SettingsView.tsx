@@ -6,7 +6,7 @@
  * 保存していない変更があるまま別の分類・画面へ移るときは「保存する／破棄する／戻る」を確かめる。
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Bot, ChevronLeft, ChevronRight, CircleHelp, MessageSquare, Palette, Server, SlidersHorizontal, Sparkles, UserRound } from 'lucide-react';
+import { Bot, ChevronLeft, ChevronRight, CircleHelp, LogIn, MessageSquare, Palette, Server, SlidersHorizontal, Sparkles, UserRound } from 'lucide-react';
 import { formatLabelValue, joinList, resolveMessage, type I18NCatalog } from '../../api/i18n';
 import type { ModuleStatusEntry } from '../../api/sponsor';
 import type { ApiProviderInstructionTarget } from '../../api/api-providers';
@@ -17,11 +17,12 @@ import { GeneralSection } from './sections/GeneralSection';
 import { AiSection } from './sections/AiSection';
 import { ConversationSection } from './sections/ConversationSection';
 import { SystemSection } from './sections/SystemSection';
+import { SignInSection } from './sections/SignInSection';
 import { AccountSection, HelpSection, SamplesSection } from './sections/SimpleSections';
 import { MediaSection, type MediaMaterialTab } from './sections/media/MediaSection';
 import type { SectionHandle } from './sections/sectionTypes';
 
-export type SettingsCategory = 'general' | 'ai' | 'conversation' | 'media' | 'system' | 'samples' | 'account' | 'help';
+export type SettingsCategory = 'general' | 'ai' | 'conversation' | 'media' | 'system' | 'samples' | 'account' | 'signin' | 'help';
 
 /** 別の画面へ移る前に呼ぶ関所。保存していない変更があれば確かめてから proceed を呼ぶ */
 export type LeaveGuard = (proceed: () => void) => void;
@@ -51,6 +52,7 @@ const CATEGORY_ICONS: Record<SettingsCategory, React.ReactNode> = {
     system: <Server size={17} />,
     samples: <Sparkles size={17} />,
     account: <UserRound size={17} />,
+    signin: <LogIn size={17} />,
     help: <CircleHelp size={17} />,
 };
 
@@ -62,6 +64,7 @@ const CATEGORY_KEYS: Record<SettingsCategory, string> = {
     system: SETTINGS_VIEW_I18N_KEYS.categorySystem,
     samples: SETTINGS_VIEW_I18N_KEYS.categorySamples,
     account: SETTINGS_VIEW_I18N_KEYS.categoryAccount,
+    signin: SETTINGS_VIEW_I18N_KEYS.categorySignIn,
     help: SETTINGS_VIEW_I18N_KEYS.categoryHelp,
 };
 
@@ -89,6 +92,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         'system',
         'samples',
         'account',
+        'signin',
         'help',
     ];
 
@@ -176,6 +180,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 return <SamplesSection uiCatalog={uiCatalog} />;
             case 'account':
                 return <AccountSection uiCatalog={uiCatalog} uiLanguage={settings.uiLanguage} onLogout={onLogout} onModulesChanged={onModulesChanged} />;
+            case 'signin':
+                return <SignInSection uiCatalog={uiCatalog} />;
             case 'help':
                 return <HelpSection uiCatalog={uiCatalog} uiLanguage={settings.uiLanguage} />;
         }

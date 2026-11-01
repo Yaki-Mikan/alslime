@@ -38,6 +38,8 @@ const baseConfig: ComfyUIConfig = {
     tagJudgeClaudeEffort: '',
     tagJudgeAntigravityModel: 'antigravity',
     tagJudgeAntigravityThinking: DEFAULT_ANTIGRAVITY_THINKING,
+    tagJudgeMuseModel: 'muse-wonder-1.0',
+    tagJudgeMuseEffort: '',
     tagJudgeOpenAICompatModel: '',
     tagJudgeTimeoutSeconds: 180,
     lightweightImageSave: { enabled: false, format: 'avif', quality: 92, lossless: false, effort: 4 },

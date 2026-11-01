@@ -10,13 +10,14 @@ const (
 	ProviderGemini       = "gemini"
 	ProviderClaude       = "claude"
 	ProviderAntigravity  = "antigravity"
+	ProviderMuse         = "muse"
 	ProviderOpenAICompat = "openai_compat"
 )
 
 // IsValidProvider は対応している provider かを返す。
 func IsValidProvider(provider string) bool {
 	switch provider {
-	case ProviderGemini, ProviderClaude, ProviderAntigravity, ProviderOpenAICompat:
+	case ProviderGemini, ProviderClaude, ProviderAntigravity, ProviderMuse, ProviderOpenAICompat:
 		return true
 	}
 	return false
@@ -43,6 +44,7 @@ type Payload struct {
 	Model                   string `json:"model"`
 	ClaudeEffort            string `json:"claudeEffort,omitempty"`
 	AntigravityThinking     string `json:"antigravityThinking,omitempty"`
+	MuseEffort              string `json:"museEffort,omitempty"`
 	TimeoutMinutes          int    `json:"timeoutMinutes"`
 	Locale                  string `json:"locale"`
 	CurrentCharacterPrompt  string `json:"currentCharacterPrompt"`

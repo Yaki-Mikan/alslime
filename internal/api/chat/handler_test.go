@@ -355,6 +355,67 @@ func TestRegenerate_RequiresSessionID(t *testing.T) {
 	}
 }
 
+func TestModelOmittedJobsUseSessionActiveKind(t *testing.T) {
+	tests := []struct {
+		name   string
+		path   string
+		body   string
+		active models.Kind
+		want   models.Kind
+	}{
+		{
+			name:   "regenerate",
+			path:   config.APIPrefix + "/regenerate",
+			body:   `{"sessionId":"s1"}`,
+			active: models.KindMuse,
+			want:   models.KindMuse,
+		},
+		{
+			name:   "regenerate_unbound",
+			path:   config.APIPrefix + "/regenerate",
+			body:   `{"sessionId":"s1"}`,
+			active: "",
+			want:   models.KindAntigravity,
+		},
+		{
+			name:   "submit",
+			path:   config.APIPrefix + "/chat/submit",
+			body:   `{"message":"hello","sessionId":"s1"}`,
+			active: models.KindClaude,
+			want:   models.KindClaude,
+		},
+		{
+			name:   "explicit_model",
+			path:   config.APIPrefix + "/regenerate",
+			body:   `{"sessionId":"s1","model":"claude-sonnet-4-5"}`,
+			active: models.KindMuse,
+			want:   models.KindClaude,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runner := payloadRecordingRunner{jobs: make(chan jobsvc.Job, 1)}
+			mux := http.NewServeMux()
+			q := jobsvc.NewQueue(process.NewManager(), runner, seqID())
+			Register(mux, Deps{
+				Queue:      q,
+				ActiveKind: func(string) models.Kind { return tt.active },
+			})
+			res := httptest.NewRecorder()
+			mux.ServeHTTP(res, httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(tt.body)))
+			if res.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", res.Code, res.Body.String())
+			}
+
+			job := <-runner.jobs
+			if job.Kind != tt.want {
+				t.Fatalf("job kind: got %s want %s", job.Kind, tt.want)
+			}
+		})
+	}
+}
+
 func waitStatus(t *testing.T, mux *http.ServeMux, jobID string, want jobsvc.Status) statusResponse {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)

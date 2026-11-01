@@ -36,6 +36,25 @@ type Server struct {
 	// restartCh は本体アップデート適用後の再起動要求（値は起動する新 exe のパス。
 	// listen を閉じてから新プロセスを起動するため、Run の select で受ける。01番 5.1）。
 	restartCh chan string
+	// shutdownHooks はサーバーが止まるとき（通常停止・再起動・Serve の失敗のどれでも）に
+	// 呼ぶ後始末。ルーティング構築時に登録される（承認待ちの外部 CLI の停止など）。
+	shutdownHooks []func()
+}
+
+// addShutdownHook はサーバー停止時の後始末を登録する（registerAPIRoutes から呼ばれる）。
+func (s *Server) addShutdownHook(hook func()) {
+	if hook != nil {
+		s.shutdownHooks = append(s.shutdownHooks, hook)
+	}
+}
+
+// runShutdownHooks は登録順に後始末を呼ぶ。Run のどの終了経路でも 1 回だけ呼ぶ。
+func (s *Server) runShutdownHooks() {
+	hooks := s.shutdownHooks
+	s.shutdownHooks = nil
+	for _, hook := range hooks {
+		hook()
+	}
 }
 
 // New は config から Server を組み立てる。
@@ -81,7 +100,7 @@ func (s *Server) buildHandler() (http.Handler, error) {
 	mux := http.NewServeMux()
 
 	// API ルートの登録口。各 API パッケージはここへ集約してマウントする。
-	s.background = registerAPIRoutes(mux, s.cfg, s.resolver, s.requestRestart)
+	s.background = registerAPIRoutes(mux, s.cfg, s.resolver, s.requestRestart, s.addShutdownHook)
 
 	// フロント同梱（/api 以外のフォールバック）。
 	frontHandler, err := frontend.Handler()
@@ -102,6 +121,8 @@ func (s *Server) buildHandler() (http.Handler, error) {
 
 // Run はサーバーを起動し、ctx のキャンセルでグレースフルに停止する。
 func (s *Server) Run(ctx context.Context) error {
+	// どの終了経路（通常停止・再起動・Serve の失敗）でも後始末を呼ぶ。
+	defer s.runShutdownHooks()
 	// ルーティング構築時に登録されたバックグラウンドタスク
 	// （ジョブキューの定期掃除・ハウスキーピング等。ネイティブ掃除の実装が
 	// core 側になったため、ハウスキーピングの合成は routes.go 側へ移した）。

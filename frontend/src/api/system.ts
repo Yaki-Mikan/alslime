@@ -1,4 +1,5 @@
 import axios from '../lib/axios';
+import type { ModelProvider } from '../constants/providers';
 
 export type CheckStatus = 'ok' | 'warning' | 'error' | 'disabled' | 'unknown';
 
@@ -103,6 +104,80 @@ export interface DiagnosticsResponse {
     cache: CacheStatus;
     backups: BackupListResult;
 }
+
+// AI 利用状況（GET /api/system/ai-usage）。取れた CLI の分だけが providers に入る。
+export type AIUsageProvider = ModelProvider;
+export type AIUsageWindowKind = '5h' | 'weekly';
+// Antigravity は gemini / claude_gpt / argon / other、Claude は all（全モデル共通）/ model（モデル専用）。
+export type AIUsageGroupKind = 'gemini' | 'claude_gpt' | 'argon' | 'other' | 'all' | 'model';
+
+export interface AIUsageWindow {
+    window: AIUsageWindowKind;
+    /** 残りの割合（0〜1） */
+    remaining: number;
+    /** 全部回復する日時（UTC の RFC3339）。読めなかったときは無い */
+    resetsAt?: string;
+}
+
+export interface AIUsageGroup {
+    kind: AIUsageGroupKind;
+    label: string;
+    windows: AIUsageWindow[];
+}
+
+export interface AIUsageProviderResult {
+    provider: AIUsageProvider;
+    groups: AIUsageGroup[];
+}
+
+export interface AIUsageResult {
+    providers: AIUsageProviderResult[];
+}
+
+export const fetchAIUsage = async (backendUrl: string): Promise<AIUsageResult> => {
+    const response = await axios.get(`${backendUrl}/api/system/ai-usage`);
+    return response.data;
+};
+
+// Muse Code のサインイン。本体を AlSlime の裏で起動し、開くページと確認コードを返す。
+// サーバーは進行を 1 件だけ持ち、開始のたびに要求 ID を払い出す（進行中なら止めて始め直す）。
+// 取り消しは要求 ID が一致するときだけ効く。
+export type MuseLoginStatus = 'idle' | 'waiting' | 'done' | 'failed';
+
+export interface MuseLoginState {
+    /** 開始のたびに変わる要求 ID */
+    id?: string;
+    status: MuseLoginStatus;
+    url?: string;
+    code?: string;
+    message?: string;
+}
+
+export const startMuseLogin = async (backendUrl: string): Promise<MuseLoginState> => {
+    const response = await axios.post(`${backendUrl}/api/system/muse-login`);
+    return response.data;
+};
+
+export const fetchMuseLoginStatus = async (backendUrl: string): Promise<MuseLoginState> => {
+    const response = await axios.get(`${backendUrl}/api/system/muse-login`);
+    return response.data;
+};
+
+export const cancelMuseLogin = async (backendUrl: string, id: string): Promise<MuseLoginState> => {
+    const response = await axios.delete(`${backendUrl}/api/system/muse-login`, { params: { id } });
+    return response.data;
+};
+
+// CLI の状態一覧（GET /api/system/cli-status）。設定画面のサインイン欄が Muse Code の認証状態を読むのに使う。
+export const fetchCLIStatus = async (backendUrl: string): Promise<CLIStatusResponse> => {
+    const response = await axios.get(`${backendUrl}/api/system/cli-status`);
+    return response.data;
+};
+
+// Muse Code からサインアウトする（DELETE /api/system/muse-auth）。認証ファイルを消す。
+export const signOutMuse = async (backendUrl: string): Promise<void> => {
+    await axios.delete(`${backendUrl}/api/system/muse-auth`);
+};
 
 export const fetchSystemDiagnostics = async (backendUrl: string): Promise<DiagnosticsResponse> => {
     const response = await axios.get(`${backendUrl}/api/system/diagnostics`);

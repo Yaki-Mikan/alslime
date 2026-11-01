@@ -57,6 +57,19 @@ type WorkspacePaths struct {
 	Gemini      string
 	Claude      string
 	Antigravity string
+	// Muse は AlSlime からのサインインで作られる資格情報。ホーム配下は見ない。
+	Muse string
+}
+
+// Muse は Muse Code の認証状態を返す。
+//
+// AlSlime は専用フォルダー（XDG_CONFIG_HOME）で Muse Code を動かし、ホーム配下の資格情報は
+// 使わないため、専用フォルダーの資格情報の有無だけで判定する。パスが空なら missing。
+func (c Checker) Muse() AuthStatus {
+	if ws := c.WorkspaceAuthPaths.Muse; ws != "" && c.exists(ws) {
+		return AuthOK
+	}
+	return AuthMissing
 }
 
 // Gemini は Gemini CLI の認証状態を返す（両 OS ファイル）。

@@ -14,6 +14,8 @@ type Payload struct {
 	ClaudeEffort              string   `json:"claudeEffort,omitempty"`
 	AntigravityThinking       string   `json:"antigravityThinking,omitempty"`
 	AntigravityMaxStreamCalls int      `json:"antigravityMaxStreamCalls,omitempty"`
+	// MuseEffort は Muse Code の推論の深さ（--effort）。空は CLI 既定。
+	MuseEffort string `json:"museEffort,omitempty"`
 	// ResponseTimeoutMinutes は画面で指定した応答の待ち時間（分）。0 以下は未指定。
 	ResponseTimeoutMinutes int  `json:"responseTimeoutMinutes,omitempty"`
 	EnableResponseBackup   bool `json:"enableResponseBackup,omitempty"`

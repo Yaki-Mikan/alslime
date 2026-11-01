@@ -41,6 +41,7 @@ type CLIPathsPatch struct {
 	Gemini      *string `json:"gemini"`
 	Claude      *string `json:"claude"`
 	Antigravity *string `json:"antigravity"`
+	Muse        *string `json:"muse"`
 }
 
 // Service は起動前サーバー設定を取得・更新する。
@@ -99,6 +100,9 @@ func applyCLIPathsPatch(current *CLIPaths, patch CLIPathsPatch) {
 	}
 	if patch.Antigravity != nil {
 		current.Antigravity = strings.TrimSpace(*patch.Antigravity)
+	}
+	if patch.Muse != nil {
+		current.Muse = strings.TrimSpace(*patch.Muse)
 	}
 }
 

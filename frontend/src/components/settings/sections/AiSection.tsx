@@ -7,7 +7,7 @@ import { getGlobalSettings, updateGlobalSettings } from '../../../api/global-set
 import { fetchProcessLimits, updateProcessLimits, type ProcessLimits } from '../../../api/jobs';
 import type { ApiProviderInstructionTarget } from '../../../api/api-providers';
 import { modelDisplayLabel, modelProviderOf, type Model, type ModelProvider } from '../../../hooks/useChat';
-import { openAICompatLabel } from '../../../constants/providers';
+import { MODEL_PROVIDERS, openAICompatLabel, providerLabel, providerOptions, providerRecord } from '../../../constants/providers';
 import {
     COMMON_TEXT_FALLBACK_JA,
     JOBS_I18N_KEYS,
@@ -17,7 +17,7 @@ import {
     SETTINGS_VIEW_I18N_KEYS,
     SETTINGS_VIEW_TEXT_FALLBACK_JA,
 } from '../../../constants/i18n';
-import { Button, Select, SettingRow, TextField } from '../../ui';
+import { Button, Select, SettingRow, TextField, Toggle } from '../../ui';
 import { ModelListEditorModal } from '../ModelListEditorModal';
 import { ApiProvidersModal } from '../ApiProvidersModal';
 import { SettingsGroup } from './parts';
@@ -37,20 +37,20 @@ interface AiDraft {
     defaultProvider: string;
     defaultModels: DefaultModels;
     limits: ProcessLimits;
+    /** Muse Code の Contributor Mode（既定 OFF） */
+    museContributorMode: boolean;
+    /** Muse Code の応答をファイルで受け取るか（既定 OFF = 標準出力） */
+    museResponseViaFile: boolean;
 }
 
-const EMPTY_MODELS: DefaultModels = { gemini: '', claude: '', antigravity: '', openai_compat: '' };
-const EMPTY_LIMITS: ProcessLimits = { global: 1, gemini: 1, claude: 1, antigravity: 1, openai_compat: 1, tts: 1, comfyui: 1 };
+// AI ごとの欄は constants/providers.ts の正本の並びから作る（AI を足すときにここを書き換えない）
+const EMPTY_MODELS: DefaultModels = providerRecord(MODEL_PROVIDERS, () => '');
+const EMPTY_LIMITS: ProcessLimits = { global: 1, tts: 1, comfyui: 1, ...providerRecord(MODEL_PROVIDERS, () => 1) };
 // 画像生成の枠の上限（本体の丸めと同じ値）
 const COMFYUI_LIMIT_MAX = 4;
 
-const LIMIT_KINDS: { key: 'gemini' | 'claude' | 'antigravity' | 'openai_compat'; label: string }[] = [
-    { key: 'gemini', label: 'Gemini' },
-    { key: 'claude', label: 'Claude' },
-    { key: 'antigravity', label: 'Antigravity' },
-    // API の名前は製品名ではないので、表示時に表示言語の文言表から引く（label はその予備）
-    { key: 'openai_compat', label: 'API (OpenAI-compatible)' },
-];
+// 種別ごとの同時実行数の欄。並びは constants/providers.ts と同じ（API の名前は表示時に文言表から引く）
+const LIMIT_KINDS: { key: ModelProvider }[] = MODEL_PROVIDERS.map(key => ({ key }));
 
 const toInt = (value: string) => parseInt(value, 10) || 1;
 
@@ -99,6 +99,8 @@ export const AiSection = React.forwardRef<SectionHandle, AiSectionProps>(
                     defaultProvider: global.defaultProvider || '',
                     defaultModels: { ...EMPTY_MODELS, ...savedModels },
                     limits,
+                    museContributorMode: global.museContributorMode === true,
+                    museResponseViaFile: global.museResponseMode === 'file',
                 };
                 setPresets(presetNames);
                 setSaved(initial);
@@ -122,10 +124,19 @@ export const AiSection = React.forwardRef<SectionHandle, AiSectionProps>(
                 if (draft.defaultPresetName !== saved.defaultPresetName) updates.defaultSSRPPresetName = draft.defaultPresetName || undefined;
                 if (draft.defaultProvider !== saved.defaultProvider) updates.defaultProvider = draft.defaultProvider;
                 if (changed(draft.defaultModels, saved.defaultModels)) updates.defaultModels = draft.defaultModels;
+                if (draft.museContributorMode !== saved.museContributorMode) updates.museContributorMode = draft.museContributorMode;
+                if (draft.museResponseViaFile !== saved.museResponseViaFile) updates.museResponseMode = draft.museResponseViaFile ? 'file' : 'stdout';
                 if (Object.keys(updates).length > 0) {
                     try {
                         await updateGlobalSettings(BACKEND_URL, updates);
-                        next = { ...next, defaultPresetName: draft.defaultPresetName, defaultProvider: draft.defaultProvider, defaultModels: draft.defaultModels };
+                        next = {
+                            ...next,
+                            defaultPresetName: draft.defaultPresetName,
+                            defaultProvider: draft.defaultProvider,
+                            defaultModels: draft.defaultModels,
+                            museContributorMode: draft.museContributorMode,
+                            museResponseViaFile: draft.museResponseViaFile,
+                        };
                     } catch {
                         failed.push(t(SETTINGS_I18N_KEYS.aiModelLabel));
                     }
@@ -155,19 +166,12 @@ export const AiSection = React.forwardRef<SectionHandle, AiSectionProps>(
             setLimits(prev => ({
                 ...prev,
                 global: g,
-                gemini: Math.min(prev.gemini, g),
-                claude: Math.min(prev.claude, g),
-                antigravity: Math.min(prev.antigravity, g),
-                openai_compat: Math.min(prev.openai_compat, g),
+                ...providerRecord(MODEL_PROVIDERS, p => Math.min(prev[p], g)),
             }));
         };
 
-        const providerLabels: [ModelProvider, string][] = [
-            ['gemini', t(SETTINGS_I18N_KEYS.defaultModelsGeminiLabel)],
-            ['claude', t(SETTINGS_I18N_KEYS.defaultModelsClaudeLabel)],
-            ['antigravity', t(SETTINGS_I18N_KEYS.defaultModelsAntigravityLabel)],
-            ['openai_compat', resolveMessage(uiCatalog, 'chatInput.providerOpenAICompat', 'API（OpenAI互換）')],
-        ];
+        // プロバイダ別の既定モデルの欄。並びと表示名は constants/providers.ts から引く
+        const providerLabels: [ModelProvider, string][] = MODEL_PROVIDERS.map(p => [p, providerLabel(p, uiCatalog ?? null)]);
 
         return (
             <>
@@ -190,10 +194,7 @@ export const AiSection = React.forwardRef<SectionHandle, AiSectionProps>(
                             onChange={(value) => setDraft({ ...draft, defaultProvider: value })}
                             options={[
                                 { value: '', label: t(SETTINGS_I18N_KEYS.defaultProviderNone) },
-                                { value: 'antigravity', label: 'Antigravity' },
-                                { value: 'claude', label: 'Claude' },
-                                { value: 'gemini', label: 'Gemini' },
-                                { value: 'openai_compat', label: t('chatInput.providerOpenAICompat') },
+                                ...providerOptions(uiCatalog ?? null),
                             ]}
                         />
                     </SettingRow>
@@ -215,6 +216,26 @@ export const AiSection = React.forwardRef<SectionHandle, AiSectionProps>(
                             />
                         </SettingRow>
                     ))}
+                    <SettingRow
+                        title={t(SETTINGS_I18N_KEYS.museContributorModeLabel)}
+                        description={t(SETTINGS_I18N_KEYS.museContributorModeDescription)}
+                        compactControl
+                    >
+                        <Toggle
+                            checked={draft.museContributorMode}
+                            onChange={(on) => setDraft({ ...draft, museContributorMode: on })}
+                        />
+                    </SettingRow>
+                    <SettingRow
+                        title={t(SETTINGS_I18N_KEYS.museResponseViaFileLabel)}
+                        description={t(SETTINGS_I18N_KEYS.museResponseViaFileDescription)}
+                        compactControl
+                    >
+                        <Toggle
+                            checked={draft.museResponseViaFile}
+                            onChange={(on) => setDraft({ ...draft, museResponseViaFile: on })}
+                        />
+                    </SettingRow>
                 </SettingsGroup>
 
                 <SettingsGroup title={t(SETTINGS_VIEW_I18N_KEYS.groupModels)}>
@@ -230,8 +251,8 @@ export const AiSection = React.forwardRef<SectionHandle, AiSectionProps>(
                     <SettingRow title={t(JOBS_I18N_KEYS.globalLimit)} description={t(JOBS_I18N_KEYS.globalLimitDescription)}>
                         <TextField type="number" min={1} value={draft.limits.global} onChange={(e) => handleGlobalLimit(toInt(e.target.value))} />
                     </SettingRow>
-                    {LIMIT_KINDS.map(({ key, label }) => (
-                        <SettingRow key={key} title={formatLabelValue(uiCatalog ?? null, t(JOBS_I18N_KEYS.perKindLimit), key === 'openai_compat' ? openAICompatLabel(uiCatalog) : label)} description={key === 'gemini' ? t(JOBS_I18N_KEYS.clampDescription) : undefined}>
+                    {LIMIT_KINDS.map(({ key }) => (
+                        <SettingRow key={key} title={formatLabelValue(uiCatalog ?? null, t(JOBS_I18N_KEYS.perKindLimit), key === 'openai_compat' ? openAICompatLabel(uiCatalog) : providerLabel(key, uiCatalog ?? null))} description={key === 'gemini' ? t(JOBS_I18N_KEYS.clampDescription) : undefined}>
                             <TextField
                                 type="number"
                                 min={1}

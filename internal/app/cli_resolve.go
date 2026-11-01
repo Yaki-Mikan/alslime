@@ -21,5 +21,6 @@ func workspaceAuthPaths(resolver *paths.Resolver) cliauth.WorkspacePaths {
 		Gemini:      resolve(config.AuthWorkspaceGeminiFile),
 		Claude:      resolve(config.AuthWorkspaceClaudeFile),
 		Antigravity: resolve(config.AuthWorkspaceAntigravityFile),
+		Muse:        resolve(config.AuthWorkspaceMuseFile),
 	}
 }

@@ -48,7 +48,7 @@ Changes to the connection settings are saved with "Save" on the bar at the botto
 ![Style directive and engine management](../images/ja/11-02-style-engine.png)
 
 - **Style directive (emotion via emojis)**: When "Irodori-TTS style directive" is turned on, the AI adds supported emojis to its sentences in responses, and emotion is added to the audio. The emojis are removed from the screen display and from image generation, and are used only for creating audio.
-- **Engine management**: Choose and reload the text-to-speech model, use "Load selected model" and "Offload", apply the runtime mode (Normal mode or Low-VRAM mode), and use "Restart server". This field is shown when a supported Irodori-TTS-Server is connected.
+- **Engine management**: Choose and reload the text-to-speech model, use "Load selected model" and "Offload", apply the runtime mode (Normal mode or Low-VRAM mode) and the precision, and use "Restart server". The precision is fp32 (high precision, heavier) or bf16 (less memory, faster); bf16 is available only when the server runs on a GPU. The runtime mode and precision take effect after the server restarts. The last loaded model is remembered, and the server starts with that model selected after a restart (if you delete that model, the default model is used instead). This field is shown when a supported Irodori-TTS-Server is connected.
 
 ### Reading scope and narrator
 
@@ -58,6 +58,7 @@ Changes to the connection settings are saved with "Save" on the bar at the botto
 | --- | --- |
 | Reading scope | Choose "Dialogue only" or "Dialogue + narration" |
 | Audio format | Choose wav or mp3. mp3 requires FFmpeg on the Irodori-TTS-Server side. Changes take effect for audio created afterward |
+| Generation steps | Set 1–100 (default 40). Fewer steps create audio faster with less GPU load, but lower the audio quality. Changes take effect for audio created afterward |
 | Pause at breaks within a message (sec) | The length of the pause between the parts of a long message that was split when creating audio. Changes take effect for audio created afterward |
 | Gap between turns / responses (sec) | The length of silence between audio clips in full-response reading and automatic playback. Changes take effect from the next playback |
 | Narrator reads narration / Narrator voice | When the reading scope is "Dialogue + narration", specify the voice used for narration. When this is off or no narrator voice is set, the voice of the character of that line is used |

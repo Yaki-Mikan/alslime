@@ -31,6 +31,9 @@ var tempSubDirs = []string{
 	config.AntigravityContextTempDir,
 	config.ClaudeFileRelayOutputDir,
 	config.ClaudeSystemPromptTempDir,
+	config.MusePromptTempDir,
+	config.MuseContextTempDir,
+	config.MuseFileRelayOutputDir,
 	config.UpdateTempDir,
 }
 

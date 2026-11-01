@@ -68,6 +68,7 @@ describe('設定ファイルエディタのAPI接続指示', () => {
             label: 'OpenRouter基本指示（日本語）',
             file: 'roleplay/global/prompts/openai-compat/presets/openrouter/system.ja.md',
             exists: true,
+            hasDefault: true,
         }]);
         vi.mocked(fetchApiProviders).mockResolvedValue([{
             id: 'connection-id',

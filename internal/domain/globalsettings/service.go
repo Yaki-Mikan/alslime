@@ -33,3 +33,36 @@ func (s *Service) Get() (map[string]any, error) {
 func (s *Service) Update(patch map[string]any) (map[string]any, error) {
 	return s.store.Merge(patch)
 }
+
+// MuseContributorModeKey は Muse Code の Contributor Mode の ON/OFF を持つグローバル設定のキー。
+const MuseContributorModeKey = "museContributorMode"
+
+// MuseContributorMode は Muse Code の Contributor Mode を ON にするかを返す。
+// 設定が無い・真偽値でない・読めないときは OFF（既定）。送った内容の学習利用に関わるため、
+// 分からないときは ON に倒さない。
+func (s *Service) MuseContributorMode() bool {
+	settings, err := s.Get()
+	if err != nil {
+		return false
+	}
+	on, _ := settings[MuseContributorModeKey].(bool)
+	return on
+}
+
+// MuseResponseModeKey は Muse Code の応答の受け取り方式を持つグローバル設定のキー。
+// "file" のときだけ応答本文をファイルに書かせて受け取る。それ以外は標準出力で受け取る（既定）。
+const MuseResponseModeKey = "museResponseMode"
+
+// museResponseModeFile は応答本文をファイルに書かせて受け取る方式の値。
+const museResponseModeFile = "file"
+
+// MuseResponseViaFile は Muse Code の応答をファイル出力で受け取るかを返す。
+// 設定が無い・"file" 以外・読めないときは偽（標準出力。既定）。
+func (s *Service) MuseResponseViaFile() bool {
+	settings, err := s.Get()
+	if err != nil {
+		return false
+	}
+	mode, _ := settings[MuseResponseModeKey].(string)
+	return mode == museResponseModeFile
+}

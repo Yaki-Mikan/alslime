@@ -107,6 +107,7 @@ export const AppearancePromptPanel: React.FC<Props> = ({ backendUrl, handle, isD
             model: resolved.effectiveModel,
             claudeEffort: provider === 'claude' ? effort : undefined,
             antigravityThinking: provider === 'antigravity' ? resolved.effectiveThinking : undefined,
+            museEffort: provider === 'muse' ? effort : undefined,
             timeoutMinutes,
             locale,
         });

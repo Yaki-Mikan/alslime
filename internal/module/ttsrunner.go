@@ -96,6 +96,7 @@ func (r TTSRunner) runTurn(ctx context.Context, jobID string, payload coreapi.TT
 			CfgScaleSpeaker: item.CfgScaleSpeaker,
 			Speed:           payload.Plan.Speed,
 			ResponseFormat:  payload.Plan.ResponseFormat,
+			NumSteps:        payload.Plan.NumSteps,
 		}
 		// 地の文ナレーター読み（要件4章）: 地の文セグメントはナレーター用Voiceで
 		// 合成する。ナレーターはキャラクター単位の設定を持たないため、

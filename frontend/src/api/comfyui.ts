@@ -6,16 +6,19 @@ import axios from '../lib/axios';
 import { getIdToken, isFirebaseEnabled } from '../firebase';
 import type { ClaudeEffort } from '../constants/claude';
 import type { AntigravityThinking } from '../constants/antigravity';
+import type { MuseEffort } from '../constants/muse';
+import type { ModelProvider } from '../constants/providers';
 
 // 型定義
 export type DirectiveMode = 'danbooru_only' | 'natural_language' | 'danbooru_third_person' | 'natural_language_third_person' | 'natural_language_short' | 'natural_language_third_person_short';
 export type DanbooruTagFormat = 'underscore' | 'space' | 'anima';
 /** トリガーワードのコピー時変換。raw=変換なし / underscore=スペース→_ / space=_→スペース */
 export type TriggerWordFormat = 'raw' | 'underscore' | 'space' | 'anima';
-export type TagJudgeProvider = 'gemini' | 'claude' | 'antigravity' | 'openai_compat';
+export type TagJudgeProvider = ModelProvider;
 export type GeminiTagJudgeModel = string;
 export type ClaudeTagJudgeModel = string;
 export type AntigravityTagJudgeModel = string;
+export type MuseTagJudgeModel = string;
 /** OpenAI 互換 API のタグ判定モデル。統一 ID 'openai_compat:<connectionId>/<remoteModelId>'。未選択は '' */
 export type OpenAICompatTagJudgeModel = string;
 /** 画像生成ジョブの単位。combined: 分析と生成を 1 ジョブ（既定）、split: 分析ジョブと生成ジョブに分ける */
@@ -34,6 +37,8 @@ export interface ComfyUIConfig {
     tagJudgeClaudeEffort: ClaudeEffort;
     tagJudgeAntigravityModel: AntigravityTagJudgeModel;
     tagJudgeAntigravityThinking: AntigravityThinking;
+    tagJudgeMuseModel: MuseTagJudgeModel;
+    tagJudgeMuseEffort: MuseEffort;
     tagJudgeOpenAICompatModel: OpenAICompatTagJudgeModel;
     tagJudgeTimeoutSeconds: number;
     /** 画像生成ジョブの単位。省略時は combined */
@@ -524,8 +529,8 @@ export function imageDataUrlFromBase64(base64: string, fallbackMime = 'image/png
 }
 
 /**
- * API サービスのテスト生成（途中経過付き）。サーバーが SSE で流す intermediate を
- * onIntermediate へ渡し、final（生成結果）または error で解決する。
+ * API サービスのテスト生成。サーバーが SSE で流す intermediate を onIntermediate へ渡し、
+ * final（生成結果）または error で解決する（現在のサーバーは intermediate を流さない）。
  * axios は SSE を受け取れないため fetch で読む。認証ヘッダーは axios と同じ規則で付ける。
  */
 export async function generateApiServiceTest(
@@ -755,6 +760,48 @@ export async function getAllImageAttachments(
 ): Promise<Record<string, ImageAttachment[]>> {
     const res = await axios.get(`${backendUrl}/api/comfyui/image-attachments/${encodeURIComponent(sessionId)}`);
     return res.data.attachments || {};
+}
+
+/**
+ * AI 分析結果の保持状況。backend はサーバーが今選んでいる生成方式で、
+ * turns はその側の保持があるチャットバブルの鍵（メッセージIDごと）。
+ */
+export interface ImageAnalysisStatus {
+    backend: ImageBackend;
+    turns: Record<string, string[]>;
+}
+
+/**
+ * チャットバブルの鍵（サーバー側の保持と同じ規則）。TURN ID を優先し、無ければ TURN 番号に
+ * "#" を付けて TURN ID と取り違えないようにする。どちらも無ければメッセージ全体（空文字）。
+ */
+export function imageAnalysisTurnKey(turnId: string | null | undefined, turnIndex: number | null | undefined): string {
+    if (turnId) return turnId;
+    if (turnIndex !== null && turnIndex !== undefined) return `#${turnIndex}`;
+    return '';
+}
+
+// セッションの AI 分析結果の保持状況取得（今選んでいる生成方式の分だけ）
+export async function getImageAnalysisStatus(
+    backendUrl: string,
+    sessionId: string
+): Promise<ImageAnalysisStatus> {
+    const res = await axios.get(`${backendUrl}/api/comfyui/image-analysis/${encodeURIComponent(sessionId)}`);
+    return { backend: res.data.backend, turns: res.data.turns || {} };
+}
+
+// チャットバブルの AI 分析結果の破棄（今選んでいる生成方式の分だけ。もう一方は残る）
+export async function deleteImageAnalysis(
+    backendUrl: string,
+    sessionId: string,
+    messageId: string,
+    turnId: string | null,
+    turnIndex: number | null
+): Promise<void> {
+    const params: Record<string, string> = {};
+    if (turnId) params.turnId = turnId;
+    if (turnIndex !== null) params.turnIndex = String(turnIndex);
+    await axios.delete(`${backendUrl}/api/comfyui/image-analysis/${encodeURIComponent(sessionId)}/${encodeURIComponent(messageId)}`, { params });
 }
 
 // 生成画像のURL構築

@@ -10,9 +10,11 @@
  * 無料枠（Opus）を超える設定は区分の先頭に常時警告を出す。
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Sparkles, Plus, Copy, Trash2, Loader2, AlertTriangle, CheckCircle, Pencil, RotateCcw } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Sparkles, Plus, Copy, Trash2, Loader2, AlertTriangle, CheckCircle, Pencil, RotateCcw, Save } from 'lucide-react';
 import { ToggleSwitch } from '../../common/ToggleSwitch';
+import { keepFocusOnPointerDown } from '../../../lib/pointer';
 import { CollapsibleSection } from '../../settings/CollapsibleSection';
 import {
     copyApiServicePreset,
@@ -49,6 +51,13 @@ interface NovelAIPresetSectionProps {
     hideHeading?: boolean;
     /** 選択中のプリセット名が変わるたびに親へ通知する（テスト生成で使うプリセットの連動用） */
     onSelectedChange?: (name: string) => void;
+    /** 開いたときに選ぶプリセット（共通プリセット）。自分で選ぶか編集するまでは、これに合わせる */
+    preferredName?: string;
+    /**
+     * 保存の帯を出す場所（スクロールする欄の外。画面の下端・左右の端いっぱいに常に見せる）。
+     * 渡さなければ編集欄の末尾に出す。null の間（置き場所がまだ無いとき）は出さない
+     */
+    saveBarTarget?: HTMLElement | null;
 }
 
 const UC_PRESET_KEYS: Record<number, 'HEAVY' | 'LIGHT' | 'FURRY_FOCUS' | 'HUMAN_FOCUS' | 'NONE'> = {
@@ -131,6 +140,8 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
     freeTier = null,
     hideHeading = false,
     onSelectedChange,
+    preferredName,
+    saveBarTarget,
 }) => {
     const { NOVELAI, COMMON, API_SERVICE } = createComfyUIText(uiCatalog);
     const modelId = modelIdProp || DEFAULT_NOVELAI_MODEL;
@@ -146,6 +157,8 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
     const [isSaving, setIsSaving] = useState(false);
     const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
     const [renaming, setRenaming] = useState<string | null>(null);
+    // 自分で選ぶ・編集する・保存するなどの操作をまだしていない（選択は自動で決めたまま）
+    const autoPicked = useRef(true);
 
     useEffect(() => {
         if (!active || catalog) return;
@@ -168,7 +181,7 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
         setEditedModels([]);
     };
 
-    // 一覧が変わったら選択を保つ。無ければ先頭。
+    // 一覧が変わったら選択を保つ。無ければ共通プリセット、それも無ければ先頭。
     useEffect(() => {
         if (presets.length === 0) {
             setSelectedName('');
@@ -176,11 +189,23 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
             setEditedModels([]);
             return;
         }
-        const current = presets.find(p => p.name === selectedName) ?? presets[0];
+        const current = presets.find(p => p.name === selectedName)
+            ?? presets.find(p => p.name === preferredName)
+            ?? presets[0];
         setSelectedName(current.name);
         loadDraft(current);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [presets]);
+
+    // 共通プリセットが一覧より後に届いたときや変わったときは、まだ操作していなければそれに合わせる
+    useEffect(() => {
+        if (!autoPicked.current || !preferredName || preferredName === selectedName) return;
+        const found = presets.find(p => p.name === preferredName);
+        if (!found) return;
+        setSelectedName(found.name);
+        loadDraft(found);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [preferredName]);
 
     const model: NovelAIModelInfo | undefined = useMemo(
         () => catalog?.models.find(m => m.id === modelId),
@@ -196,12 +221,14 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
     );
 
     const update = (patch: Partial<NovelAIPreset>) => {
+        autoPicked.current = false;
         setDraft(prev => (prev ? { ...prev, ...patch } : prev));
         setNotice(null);
     };
 
     // いま選んであるモデル用の値だけを変える。ほかのモデル用の値（保存済み・未保存とも）は変えない。
     const updateValues = (patch: Partial<NovelAIModelValues>) => {
+        autoPicked.current = false;
         setDraft(prev => {
             if (!prev) return prev;
             const next: NovelAIModelValues = { ...novelAIModelValuesFor(prev, modelId, model), ...patch };
@@ -215,6 +242,7 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
     const selectPreset = (name: string) => {
         const found = presets.find(p => p.name === name);
         if (!found) return;
+        autoPicked.current = false;
         setSelectedName(name);
         loadDraft(found);
         setNotice(null);
@@ -222,6 +250,7 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
 
     const handleSave = async () => {
         if (!draft) return;
+        autoPicked.current = false;
         setIsSaving(true);
         setNotice(null);
         try {
@@ -246,6 +275,7 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
     const handleNew = async () => {
         const name = prompt(NOVELAI.MESSAGES.NEW_PRESET_NAME)?.trim();
         if (!name) return;
+        autoPicked.current = false;
         setIsSaving(true);
         try {
             if (selectedName) {
@@ -267,6 +297,7 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
         if (!selectedName) return;
         const name = prompt(NOVELAI.MESSAGES.NEW_PRESET_NAME, `${selectedName} copy`)?.trim();
         if (!name) return;
+        autoPicked.current = false;
         setIsSaving(true);
         try {
             await copyApiServicePreset(backendUrl, selectedName, name, service);
@@ -287,6 +318,7 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
             setRenaming(null);
             return;
         }
+        autoPicked.current = false;
         setIsSaving(true);
         try {
             // 名前変更は、いま選んでいないモデル用の値も含めて全モデル分を新しい名前へ移す。
@@ -350,6 +382,31 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
     };
     const hasUnavailableQuality = !!model && QUALITY_TAGS_ORDER.some(q => !model.qualityTags.includes(q.kind));
     const hasUnavailableUC = !!model && UC_PRESET_ORDER.some(n => !model.ucPresets.includes(n));
+
+    // 保存結果の文言と保存ボタン。外に出すときは、キャラの画像設定の保存の帯と同じ形にする
+    const saveBar = (
+        <div className={saveBarTarget ? 'flex items-center justify-between gap-3 px-4 sm:px-5 py-2.5 border-t border-line' : 'flex items-center justify-end gap-3'}>
+            <div>
+                {notice && (
+                    <span className={`flex items-center gap-1 text-xs ${notice.ok ? 'text-ok' : 'text-danger'}`}>
+                        {notice.ok ? <CheckCircle size={12} /> : <AlertTriangle size={12} />}
+                        {notice.text}
+                    </span>
+                )}
+            </div>
+            {/* 押したときに入力欄から外さない（外れるとキーボードが閉じて配置が動き、指で押した1回目が押下にならない） */}
+            <button
+                type="button"
+                onPointerDown={keepFocusOnPointerDown}
+                onClick={handleSave}
+                disabled={isSaving || !draft?.name.trim()}
+                className="px-4 py-2 text-sm text-on-accent bg-accent hover:brightness-110 disabled:opacity-50 rounded-lg transition-colors flex items-center gap-1.5"
+            >
+                {isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                {isSaving ? COMMON.BUTTONS.SAVING : COMMON.BUTTONS.SAVE}
+            </button>
+        </div>
+    );
 
     return (
         <div className="space-y-3">
@@ -633,25 +690,10 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
                         </label>
                     </CollapsibleSection>
 
-                    <div className="flex items-center justify-end gap-3">
-                        {notice && (
-                            <span className={`flex items-center gap-1 text-xs ${notice.ok ? 'text-ok' : 'text-danger'}`}>
-                                {notice.ok ? <CheckCircle size={12} /> : <AlertTriangle size={12} />}
-                                {notice.text}
-                            </span>
-                        )}
-                        <button
-                            type="button"
-                            onClick={handleSave}
-                            disabled={isSaving || !draft.name.trim()}
-                            className="px-4 py-2 text-sm text-on-accent bg-accent hover:brightness-110 disabled:opacity-50 rounded-lg transition-colors flex items-center gap-1.5"
-                        >
-                            {isSaving && <Loader2 size={14} className="animate-spin" />}
-                            {isSaving ? COMMON.BUTTONS.SAVING : COMMON.BUTTONS.SAVE}
-                        </button>
-                    </div>
+                    {saveBarTarget === undefined && saveBar}
                 </div>
             )}
+            {draft && catalog && values && saveBarTarget && createPortal(saveBar, saveBarTarget)}
         </div>
     );
 };

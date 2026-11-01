@@ -23,6 +23,7 @@ type Limits struct {
 	Gemini       int `json:"gemini"`
 	Claude       int `json:"claude"`
 	Antigravity  int `json:"antigravity"`
+	Muse         int `json:"muse"`
 	OpenAICompat int `json:"openai_compat"`
 	TTS          int `json:"tts"`
 	ComfyUI      int `json:"comfyui"`
@@ -35,6 +36,7 @@ type InUse struct {
 	Gemini       int `json:"gemini"`
 	Claude       int `json:"claude"`
 	Antigravity  int `json:"antigravity"`
+	Muse         int `json:"muse"`
 	OpenAICompat int `json:"openai_compat"`
 	TTS          int `json:"tts"`
 	ComfyUI      int `json:"comfyui"`
@@ -43,7 +45,7 @@ type InUse struct {
 
 // DefaultLimits は既定の上限（現行 Node 版と同じく全て 1）。
 func DefaultLimits() Limits {
-	return Limits{Global: 1, Gemini: 1, Claude: 1, Antigravity: 1, OpenAICompat: 1, TTS: 1, ComfyUI: 1, ImageAPI: 1}
+	return Limits{Global: 1, Gemini: 1, Claude: 1, Antigravity: 1, Muse: 1, OpenAICompat: 1, TTS: 1, ComfyUI: 1, ImageAPI: 1}
 }
 
 // comfyUIMaxLimit は ComfyUI 枠の上限値の上限。2 以上にすると ComfyUI 側へ複数件が積まれ、
@@ -72,6 +74,7 @@ func NewManager() *Manager {
 			models.KindGemini:       0,
 			models.KindClaude:       0,
 			models.KindAntigravity:  0,
+			models.KindMuse:         0,
 			models.KindOpenAICompat: 0,
 			models.KindTTS:          0,
 			models.KindComfyUI:      0,
@@ -129,6 +132,7 @@ func (m *Manager) InUse() InUse {
 		Gemini:       m.kindInUse[models.KindGemini],
 		Claude:       m.kindInUse[models.KindClaude],
 		Antigravity:  m.kindInUse[models.KindAntigravity],
+		Muse:         m.kindInUse[models.KindMuse],
 		OpenAICompat: m.kindInUse[models.KindOpenAICompat],
 		TTS:          m.kindInUse[models.KindTTS],
 		ComfyUI:      m.kindInUse[models.KindComfyUI],
@@ -162,6 +166,8 @@ func (m *Manager) limitOf(kind models.Kind) int {
 		return m.limits.Claude
 	case models.KindAntigravity:
 		return m.limits.Antigravity
+	case models.KindMuse:
+		return m.limits.Muse
 	case models.KindOpenAICompat:
 		return m.limits.OpenAICompat
 	case models.KindTTS:
@@ -208,6 +214,7 @@ func clampLimits(l Limits) Limits {
 		Gemini:       clamp(l.Gemini),
 		Claude:       clamp(l.Claude),
 		Antigravity:  clamp(l.Antigravity),
+		Muse:         clamp(l.Muse),
 		OpenAICompat: clamp(l.OpenAICompat),
 		TTS:          tts,
 		ComfyUI:      comfy,

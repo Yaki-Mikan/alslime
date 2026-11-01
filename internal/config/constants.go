@@ -177,6 +177,24 @@ const (
 	// ClaudeSystemPromptTempDir は Claude へ引数長回避でシステムプロンプトを
 	// ファイル渡しする際の一時ファイル置き場。送信後に削除する使い捨て領域。
 	ClaudeSystemPromptTempDir = RuntimeTempDir + "/claude_system_prompt"
+	// MusePromptTempDir は Muse Code へ --prompt-file で渡すプロンプトの一時置き場。送信後に削除する。
+	MusePromptTempDir = RuntimeTempDir + "/muse_prompt"
+	// MuseContextTempDir は Muse Code へ読み込ませる依頼文・資料の実ファイルの一時置き場
+	//（<MuseContextTempDir>/<会話ID>/ に置く。Antigravity の AntigravityContextTempDir と同じ扱い）。
+	MuseContextTempDir = RuntimeTempDir + "/muse_context"
+	// MuseUserInputFileName は Muse Code へ読み込んだ体で渡すユーザー入力ファイルの固定名
+	//（MuseContextTempDir/<会話ID>/ に置く）。-p の指示文がこの名前で参照するため、焼き込み側と同じ値を使う。
+	MuseUserInputFileName = "user_input.md"
+	// MuseFileRelayOutputDir は Muse Code のファイル出力リレーの使い捨て出力先（ClaudeFileRelayOutputDir と同じ扱い）。
+	MuseFileRelayOutputDir = RuntimeTempDir + "/muse_output"
+	// MuseDataHomeDir は Muse Code の会話ログの置き場所（環境変数 XDG_DATA_HOME に渡す）。
+	// 利用者がふだん使う Muse Code の記録（ホーム配下）と混ぜないための AlSlime 専用フォルダー。
+	// 会話ログは <MuseDataHomeDir>/muse/sessions/ 配下にできる。RuntimeTempDir の下には置かない
+	//（定期掃除の一括削除に巻き込まれないため。掃除は生存セッションとの突合で行う）。
+	MuseDataHomeDir = "roleplay/muse_data"
+	// MuseMemoryFile は Muse Code のメモリ。中身は毎回の会話の入力にそのまま入り、
+	// Muse Code 自身も会話中に書き足す。
+	MuseMemoryFile = MuseDataHomeDir + "/muse/memory/personal/MEMORY.md"
 	// AntigravitySidecarDir は Antigravity ネイティブ履歴と統一セッションを結ぶ補助メタデータ保存先。
 	AntigravitySidecarDir = "roleplay/history/antigravity_sidecars"
 	// AppCacheDir は配布版が管理するキャッシュ保存先。
@@ -196,8 +214,14 @@ const (
 	TTSDir = "roleplay/global/TTS"
 	// TTSConfigFile は TTS 接続・読み上げ設定の正本。
 	TTSConfigFile = TTSDir + "/tts_config.json"
+	// TTSReadingDictionaryFile は読み上げ時に文字列を読み仮名へ置き換える辞書。
+	// 読み上げ設定の保存と書き込みがぶつからないよう、設定とは別のファイルに置く。
+	TTSReadingDictionaryFile = TTSDir + "/reading_dictionary.json"
 	// TTSAudioDir は読み上げ生成音声の保存ルート（配下にセッションID別ディレクトリ）。
 	TTSAudioDir = "roleplay/history/tts_audio"
+	// ImageAnalysisDir は画像生成の AI 分析結果の保持先（配下にセッションID別の JSON）。
+	// 読み書きは画像生成側、セッション削除時の連動削除は公開側が行うため、両方がここを参照する。
+	ImageAnalysisDir = "roleplay/history/image_analysis"
 	// TTSModelsDir は Latent 変換用モデルの配置ディレクトリ（companion pack で配布）。
 	TTSModelsDir = TTSDir + "/models"
 	// TTSLatentModelFile は DACVAE エンコーダの ONNX モデル。
@@ -210,6 +234,10 @@ const (
 	TTSEmojiStyleGuideFile = TTSDir + "/emoji_style_guide.md"
 	// TTSLatentTmpDir は Latent 変換の一時ファイル置き場。
 	TTSLatentTmpDir = "tmp/tts-latent"
+	// TTSIrodoriServerDir は画面から取得した Irodori-TTS 本体（AlSlime 用フォーク）の
+	// 既定の置き場所。TTS モジュールと同じ modules 配下に置き、データの場所を消せば
+	// 本体・落としたモデルごと消える。
+	TTSIrodoriServerDir = "modules/irodori-tts-server"
 	// ComfyUIDir は ComfyUI 連携設定のルート。
 	ComfyUIDir = "roleplay/global/ComfyUI"
 	// ComfyUIConfigFile は ComfyUI 接続・生成設定の正本。
@@ -345,6 +373,23 @@ const (
 	AuthWorkspaceClaudeFile = AuthDir + "/claude/.credentials.json"
 	// AuthWorkspaceAntigravityFile は配置運用時の Antigravity 認証ファイル（AuthDir 相対）。
 	AuthWorkspaceAntigravityFile = AuthDir + "/antigravity/antigravity-oauth-token"
+
+	// MuseConfigHomeDir は Muse Code の設定と資格情報の置き場所（環境変数 XDG_CONFIG_HOME に渡す）。
+	// AlSlime 専用フォルダーにして、利用者がふだん使う Muse Code の設定（ホーム配下）に触らない。
+	// Muse Code は <MuseConfigHomeDir>/muse/ の下に auth.json と settings.json を作る。
+	// AuthDir 配下のためバックアップ・キャッシュ削除・設定パック・全文走査の対象外。
+	MuseConfigHomeDir = AuthDir + "/muse"
+	// AuthWorkspaceMuseFile は Muse Code の資格情報（AlSlime からのサインインで作られる）。
+	// ホーム配下の資格情報は使わないため、認証判定はこのファイルの有無だけを見る。
+	AuthWorkspaceMuseFile = MuseConfigHomeDir + "/muse/auth.json"
+	// MuseSettingsFile は Muse Code の設定ファイル。AlSlime のシステムプロンプトをプリセットとして書く。
+	MuseSettingsFile = MuseConfigHomeDir + "/muse/settings.json"
+	// MuseUsageFile は Muse Code の直近の利用状況（送信のたびに返る使用率）の保存先。
+	// Muse Code には利用状況だけを問い合わせる手段が無いため、送信結果から拾って保存する。
+	MuseUsageFile = MuseConfigHomeDir + "/usage.json"
+	// MuseModelsFile は Muse Code 本体から取得したモデル一覧（serve の model/list）の保存先。
+	// 一覧はプランと本体の更新で変わるため、AlSlime には書かずに本体から取って保存する。
+	MuseModelsFile = MuseConfigHomeDir + "/models.json"
 
 	// EntitlementTokenFile は支援者 entitlement トークンの保存先（AuthDir 相対。14番 7章）。
 	// AuthDir 配下のためバックアップ・キャッシュ削除・全文走査の対象外（安全要件§8-2）。
@@ -503,6 +548,22 @@ const (
 	// プロンプトを置き換える AlSlime 専用ファイル。
 	ProviderSystemPromptClaudeJAFile = ".claude/system.ja.md"
 	ProviderSystemPromptClaudeENFile = ".claude/system.en.md"
+	// ProviderSystemPromptMuseJAFile / ENFile は Muse Code の内蔵の基本指示を置き換える
+	// AlSlime 専用のシステムプロンプト（会話用）。送信前に Muse Code の設定ファイルの
+	// プリセットへ書き写して渡す。
+	ProviderSystemPromptMuseJAFile = ".muse/system.ja.md"
+	ProviderSystemPromptMuseENFile = ".muse/system.en.md"
+	// ProviderSystemPromptMuseConfigGenJAFile / ENFile は設定ファイル自動生成用のシステムプロンプト。
+	ProviderSystemPromptMuseConfigGenJAFile = ".muse/configgen/system.ja.md"
+	ProviderSystemPromptMuseConfigGenENFile = ".muse/configgen/system.en.md"
+	// ProviderSystemPromptMuseTagJudgeJAFile / ENFile はタグ判定用のシステムプロンプト。
+	// 会話用・容姿用とは混ぜない。送るたびに読み、その送信のときだけ効く指定で本体へ渡す
+	//（Muse Code の設定ファイルには書かない）。
+	ProviderSystemPromptMuseTagJudgeJAFile = ".muse/tagjudge/system.ja.md"
+	ProviderSystemPromptMuseTagJudgeENFile = ".muse/tagjudge/system.en.md"
+	// ProviderSystemPromptMuseAppearanceJAFile / ENFile は容姿プロンプト作成用のシステムプロンプト（渡し方はタグ判定用と同じ）。
+	ProviderSystemPromptMuseAppearanceJAFile = ".muse/appearance/system.ja.md"
+	ProviderSystemPromptMuseAppearanceENFile = ".muse/appearance/system.en.md"
 	// ProviderInstructionAntigravityFile は Antigravity CLI の指示ファイル。
 	// ルート直下の AGENTS.md ではなく .agents/rules/AGENTS.md が実効。
 	ProviderInstructionAntigravityFile = ".agents/rules/AGENTS.md"

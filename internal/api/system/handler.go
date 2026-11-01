@@ -6,6 +6,7 @@
 package system
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,11 +17,13 @@ import (
 	"alslime/internal/buildinfo"
 	"alslime/internal/config"
 	"alslime/internal/coreapi"
+	"alslime/internal/system/aiusage"
 	"alslime/internal/system/backup"
 	"alslime/internal/system/cache"
 	"alslime/internal/system/clistatus"
 	"alslime/internal/system/configcheck"
 	"alslime/internal/system/diagnostics"
+	"alslime/internal/system/muselogin"
 )
 
 // Deps は system ハンドラの依存。
@@ -44,6 +47,16 @@ type Deps struct {
 	// Features は機能ゲートの判定境界（12番 3.3。実装は core 側）。
 	// nil の場合は空スナップショット（全機能無効表示）。
 	Features coreapi.FeatureGate
+	// AIUsage は Claude / Antigravity / Muse の利用制限の残りを取得する。
+	// nil の場合は何も取れなかったものとして空を返す。
+	AIUsage AIUsageFetcher
+	// MuseLogin は Muse Code のサインインの進行（nil の場合はサインインの API を登録しない）。
+	MuseLogin *muselogin.Manager
+}
+
+// AIUsageFetcher は利用状況の取得口。
+type AIUsageFetcher interface {
+	Fetch(ctx context.Context) aiusage.Result
 }
 
 // Register は system 系ルートを mux へ登録する。
@@ -57,6 +70,47 @@ func Register(mux *http.ServeMux, deps Deps) {
 	mux.HandleFunc("POST "+config.APIPrefix+"/system/backup", handleBackupCreate(deps))
 	mux.HandleFunc("GET "+config.APIPrefix+"/system/backups", handleBackupList(deps))
 	mux.HandleFunc("GET "+config.APIPrefix+"/system/diagnostics", handleDiagnostics(deps))
+	mux.HandleFunc("GET "+config.APIPrefix+"/system/ai-usage", handleAIUsage(deps))
+	if deps.MuseLogin != nil {
+		mux.HandleFunc("POST "+config.APIPrefix+"/system/muse-login", handleMuseLoginStart(deps))
+		mux.HandleFunc("GET "+config.APIPrefix+"/system/muse-login", handleMuseLoginStatus(deps))
+		mux.HandleFunc("DELETE "+config.APIPrefix+"/system/muse-login", handleMuseLoginCancel(deps))
+		mux.HandleFunc("DELETE "+config.APIPrefix+"/system/muse-auth", handleMuseSignOut(deps))
+	}
+}
+
+// handleMuseLoginStart は Muse Code のサインインを始め、要求 ID と開くページ・確認コードを返す。
+// 進行中のものがあれば止めてから始め直す。
+func handleMuseLoginStart(deps Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, deps.MuseLogin.Begin(r.Context()))
+	}
+}
+
+// handleMuseLoginStatus はサインインの進み具合を返す。
+func handleMuseLoginStatus(deps Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, deps.MuseLogin.Status())
+	}
+}
+
+// handleMuseLoginCancel は進行中のサインインを止める。要求 ID（クエリ id）が今の進行と
+// 一致するときだけ効く（古い画面から遅れて届いた取り消しで新しい進行を止めない）。
+func handleMuseLoginCancel(deps Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, deps.MuseLogin.Cancel(r.URL.Query().Get("id")))
+	}
+}
+
+// handleMuseSignOut は Muse Code からサインアウトする（進行中のサインインを止め、認証ファイルを消す）。
+func handleMuseSignOut(deps Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		if err := deps.MuseLogin.SignOut(); err != nil {
+			apierror.Write(w, apierror.Internal(err))
+			return
+		}
+		writeJSON(w, map[string]bool{"success": true})
+	}
 }
 
 // healthResponse は GET /api/system/health のレスポンス。
@@ -167,6 +221,18 @@ type diagnosticsResponse struct {
 func handleCLIStatus(deps Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, deps.CLIStatus.Check())
+	}
+}
+
+// handleAIUsage は Claude / Antigravity の利用制限の残りを返す。呼ばれるたびに CLI から取り直す。
+// 取れなかった CLI は providers に入れない。
+func handleAIUsage(deps Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if deps.AIUsage == nil {
+			writeJSON(w, aiusage.Result{Providers: []aiusage.ProviderUsage{}})
+			return
+		}
+		writeJSON(w, deps.AIUsage.Fetch(r.Context()))
 	}
 }
 

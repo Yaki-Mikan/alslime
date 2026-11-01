@@ -45,6 +45,8 @@ import (
 	datetimepresetssvc "alslime/internal/domain/datetimepresets"
 	filessvc "alslime/internal/domain/files"
 	globalsettingssvc "alslime/internal/domain/globalsettings"
+	"alslime/internal/domain/imageanalysis"
+	"alslime/internal/domain/models"
 	parameterssvc "alslime/internal/domain/parameters"
 	presetssvc "alslime/internal/domain/presets"
 	pwasettingssvc "alslime/internal/domain/pwasettings"
@@ -76,6 +78,11 @@ import (
 	updatesettingsstore "alslime/internal/storage/updatesettings"
 	usermodelsstore "alslime/internal/storage/usermodels"
 	"alslime/internal/storage/workspacefs"
+	"alslime/internal/system/aiusage"
+	"alslime/internal/system/museenv"
+	"alslime/internal/system/muselogin"
+	"alslime/internal/system/musemodels"
+	"alslime/internal/system/museusage"
 	"alslime/internal/system/backup"
 	"alslime/internal/system/cache"
 	"alslime/internal/system/cliexecutable"
@@ -97,7 +104,7 @@ import (
 // 各ハンドラへ渡すために保持する。
 // 戻り値はサーバーライフサイクルに紐づくバックグラウンドタスクの起動関数
 // （Run が別 goroutine で呼び、ctx キャンセルで停止する）。
-func registerAPIRoutes(mux *http.ServeMux, cfg *config.Config, resolver *paths.Resolver, requestRestart func(exePath string)) (background func(ctx context.Context)) {
+func registerAPIRoutes(mux *http.ServeMux, cfg *config.Config, resolver *paths.Resolver, requestRestart func(exePath string), onShutdown func(hook func())) (background func(ctx context.Context)) {
 	// 疎通確認用の簡易 health（deprecated）。
 	// 正式な診断用 health は GET /api/system/health に統一する（交換日記 25）。
 	// この簡易版は配布前まで疎通確認の互換として残すが、フロント・診断画面は
@@ -164,7 +171,13 @@ func registerAPIRoutes(mux *http.ServeMux, cfg *config.Config, resolver *paths.R
 		SSRPSettings:   ssrpSvc,
 		PWASettings:    pwaSvc,
 		ServerSettings: serverSettingsSvc,
-		CheckCLI:       cliexecutable.Check,
+		// Muse Code の疎通確認は、本番の起動と同じ専用フォルダーの環境変数を付ける。
+		CheckCLI: func(ctx context.Context, cli, configuredPath string) (cliexecutable.CheckResult, error) {
+			if cli == cliexecutable.CLIMuse {
+				return cliexecutable.CheckWithEnv(ctx, cli, configuredPath, museenv.Env(resolver.Root(), nil))
+			}
+			return cliexecutable.Check(ctx, cli, configuredPath)
+		},
 	})
 	i18nService := i18nsvc.New(resolver, locs.MustPath(locations.I18NDir))
 	i18napi.Register(mux, i18nService)
@@ -239,6 +252,32 @@ func registerAPIRoutes(mux *http.ServeMux, cfg *config.Config, resolver *paths.R
 
 	// 配布版運用支援（system）。health に加え、config-check / diagnostics（交換日記 38）。
 	// 設定ファイル破損の見える化・WORKSPACE 書込可否・旧破損テンプレ検出を担う。
+	// Muse Code の直近の利用状況（送信のたびに core 側が保存し、画面はそれを出す）と、
+	// 画面から始めるサインイン。どちらも AlSlime 専用フォルダー（XDG_CONFIG_HOME）を基準にする。
+	museUsageStore := museusage.NewStore(resolver.Root())
+	// Muse Code のモデル一覧は本体から取って保存する（プランと本体の更新で変わるため）。
+	// 起動時に保存済みの一覧を登録し、サインイン済みなら裏で取り直す。
+	museModels := &musemodels.Manager{
+		Store:    musemodels.NewStore(resolver.Root()),
+		Resolve:  cliexecutable.Muse(serverSettingsSvc),
+		Env:      func() []string { return museenv.Env(resolver.Root(), os.Environ()) },
+		Cwd:      resolver.Root(),
+		AuthFile: museenv.AuthFile(resolver.Root()),
+	}
+	museModels.Start()
+	museLogin := &muselogin.Manager{
+		Resolve:      cliexecutable.Muse(serverSettingsSvc),
+		Env:          func() []string { return museenv.Env(resolver.Root(), os.Environ()) },
+		Prepare:      func() error { return museenv.EnsureDirs(resolver.Root()) },
+		AuthFile:     museenv.AuthFile(resolver.Root()),
+		AfterSignIn:  museModels.RefreshAsync,
+		AfterSignOut: museModels.Clear,
+	}
+	// 承認待ちのサインインとモデル一覧の取得は HTTP リクエストより長く生きるため、サーバー停止時に止める。
+	if onShutdown != nil {
+		onShutdown(museLogin.Close)
+		onShutdown(museModels.Close)
+	}
 	systemDeps := systemapi.Deps{
 		WorkspaceRoot:         resolver.Root(),
 		Host:                  cfg.Host,
@@ -249,9 +288,13 @@ func registerAPIRoutes(mux *http.ServeMux, cfg *config.Config, resolver *paths.R
 			Gemini:      cliexecutable.Gemini(serverSettingsSvc),
 			Claude:      cliexecutable.Claude(serverSettingsSvc),
 			Antigravity: cliexecutable.Antigravity(serverSettingsSvc),
+			Muse:        cliexecutable.Muse(serverSettingsSvc),
 		}, apiProvidersSvc.HasEnabledConnection),
 		Cache:  cache.New(resolver),
 		Backup: backup.New(resolver),
+		AIUsage: aiusage.New(cliexecutable.Claude(serverSettingsSvc), cliexecutable.Antigravity(serverSettingsSvc)).
+			WithMuseUsage(museUsageStore.Load),
+		MuseLogin: museLogin,
 	}
 
 	// ジョブキュー / AIプロセス同時実行制御（交換日記 42）。
@@ -300,6 +343,11 @@ func registerAPIRoutes(mux *http.ServeMux, cfg *config.Config, resolver *paths.R
 		ResolveGeminiExe:      cliexecutable.Gemini(serverSettingsSvc),
 		ResolveClaudeExe:      cliexecutable.Claude(serverSettingsSvc),
 		ResolveAntigravityExe: cliexecutable.Antigravity(serverSettingsSvc),
+		ResolveMuseExe:        cliexecutable.Muse(serverSettingsSvc),
+		RecordMuseUsage:       museUsageStore.Record,
+		MuseContributorMode:   globalSvc.MuseContributorMode,
+		MuseResponseViaFile:   globalSvc.MuseResponseViaFile,
+		MuseModelEfforts:      models.MuseEffortsFor,
 		ExtraAliases:          geminiExtraAliases(userModelsSvc),
 		NewID:                 newJobID,
 		CLITimeout:            time.Duration(cfg.ChatCLITimeoutSeconds) * time.Second,
@@ -530,6 +578,13 @@ func registerAPIRoutes(mux *http.ServeMux, cfg *config.Config, resolver *paths.R
 	chatapi.Register(mux, chatapi.Deps{
 		Queue:              jobQueue,
 		ReplaceUserMessage: core.ReplaceUserMessage,
+		ActiveKind: func(sessionID string) models.Kind {
+			session, err := sessionSvc.Read(sessionID)
+			if err != nil {
+				return ""
+			}
+			return models.Kind(session.Bindings.ActiveModelType)
+		},
 	})
 	configGenDialogStore := configgendialog.NewStore(resolver)
 	configgenapi.Register(mux, configgenapi.Deps{
@@ -550,6 +605,7 @@ func registerAPIRoutes(mux *http.ServeMux, cfg *config.Config, resolver *paths.R
 	// 疎通確認の呼び出し口は chatflow.Engine（EngineRouter）そのもの。
 	modelsapi.Register(mux, modelsapi.Deps{
 		UserModels:       userModelsSvc,
+		EnsureMuseModels: museModels.EnsureFresh,
 		Checker:          core.EngineRouter(),
 		Timeout:          time.Duration(cfg.ChatCLITimeoutSeconds) * time.Second,
 		NewPingSessionID: newJobID,
@@ -569,6 +625,7 @@ func registerAPIRoutes(mux *http.ServeMux, cfg *config.Config, resolver *paths.R
 		NativeSweeper: core.NativeSweeper(),
 		Sidecars:      core.SidecarRemover(),
 		TTSAudio:      ttsAudioStore,
+		ImageAnalysis: imageanalysis.New(resolver),
 		// セッション復元時に一時キャラクターを登録済みキャラクターと照合する。
 		RegisteredTempCharacters: registeredTempCharacters,
 	})
@@ -754,6 +811,7 @@ func loadAIProcessLimits(svc *globalsettingssvc.Service) (process.Limits, bool) 
 		Gemini:       num("gemini", def.Gemini),
 		Claude:       num("claude", def.Claude),
 		Antigravity:  num("antigravity", def.Antigravity),
+		Muse:         num("muse", def.Muse),
 		OpenAICompat: num("openai_compat", def.OpenAICompat),
 		ComfyUI:      num("comfyui", def.ComfyUI),
 	}, true

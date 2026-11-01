@@ -17,6 +17,7 @@ import {
 } from '../api/system';
 import { DEFAULT_UI_LANGUAGE, SYSTEM_DIAGNOSTICS_I18N_KEYS, SYSTEM_DIAGNOSTICS_TEXT_FALLBACK_JA } from '../constants/i18n';
 import { fetchI18NCatalog, resolveMessage, type I18NCatalog } from '../api/i18n';
+import { MuseLoginModal } from './MuseLoginModal';
 
 interface Props {
     isOpen: boolean;
@@ -92,6 +93,8 @@ export const SystemDiagnosticsModal: React.FC<Props> = ({ isOpen, onClose, backe
     const [isLoading, setIsLoading] = useState(false);
     const [isScanning, setIsScanning] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    // AlSlime の画面から始められるサインイン（今は Muse Code だけ。行の details.loginSupported で判断する）
+    const [loginOpen, setLoginOpen] = useState(false);
 
     const lang = uiLanguage || DEFAULT_UI_LANGUAGE;
 
@@ -179,6 +182,16 @@ export const SystemDiagnosticsModal: React.FC<Props> = ({ isOpen, onClose, backe
             className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
             onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
         >
+            {/* 表示のたびに作り直す（前回の完了や遅れて届いた応答を次の表示へ持ち越さない）。
+                承認が終わったら小窓は自分で閉じ、ここでは CLI 状態を読み直す。 */}
+            {loginOpen && (
+                <MuseLoginModal
+                    onClose={() => setLoginOpen(false)}
+                    backendUrl={backendUrl}
+                    uiCatalog={catalog ?? uiCatalog}
+                    onDone={() => { void load(); }}
+                />
+            )}
             <div className="bg-surface-solid rounded-xl shadow-2xl w-full max-w-3xl border border-line-strong overflow-hidden">
                 <div className="flex items-center justify-between px-5 py-4 border-b border-line-strong bg-surface">
                     <div className="flex items-center gap-2">
@@ -234,6 +247,14 @@ export const SystemDiagnosticsModal: React.FC<Props> = ({ isOpen, onClose, backe
                                                 ) : null}
                                                 <p className="text-xs text-fg-muted break-all">{cli.command}</p>
                                             </div>
+                                            {cli.details?.loginSupported === true && cli.status === 'ok' ? (
+                                                <button
+                                                    onClick={() => setLoginOpen(true)}
+                                                    className="ml-auto shrink-0 self-center px-3 py-1.5 text-xs rounded border border-line-strong text-fg hover:bg-surface-2 transition-colors"
+                                                >
+                                                    {t(SYSTEM_DIAGNOSTICS_I18N_KEYS.museLoginStart, SYSTEM_DIAGNOSTICS_TEXT_FALLBACK_JA[SYSTEM_DIAGNOSTICS_I18N_KEYS.museLoginStart])}
+                                                </button>
+                                            ) : null}
                                         </div>
                                     ))}
                                 </div>

@@ -107,6 +107,7 @@ func handleSubmit(deps Deps) http.HandlerFunc {
 			Model:                   model,
 			ClaudeEffort:            strings.TrimSpace(req.ClaudeEffort),
 			AntigravityThinking:     strings.TrimSpace(req.AntigravityThinking),
+			MuseEffort:              strings.TrimSpace(req.MuseEffort),
 			TimeoutMinutes:          appearancejobs.NormalizeTimeoutMinutes(req.TimeoutMinutes),
 			Locale:                  strings.TrimSpace(req.Locale),
 			CurrentCharacterPrompt:  req.CurrentCharacterPrompt,

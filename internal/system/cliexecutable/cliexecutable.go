@@ -42,6 +42,14 @@ func Antigravity(svc *serversettingssvc.Service) func() (string, error) {
 	}
 }
 
+// Muse は Muse Code 本体の起動パス解決関数を返す。
+// 設定値はインストール先のフォルダー。本体のファイル名は起動のたびにフォルダー内の版の記録から引く。
+func Muse(svc *serversettingssvc.Service) func() (string, error) {
+	return func() (string, error) {
+		return Resolve(CLIMuse, cliPaths(svc).Muse)
+	}
+}
+
 // cliPaths は保存済み cliPaths を読む。読み取り失敗時はゼロ値（全未設定）を返し、
 // フォールバック探索に委ねる（設定不備で起動不能にはしない）。
 func cliPaths(svc *serversettingssvc.Service) serversettingssvc.CLIPaths {

@@ -9,16 +9,18 @@
  */
 import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { subscribeConfigFilesChanged } from '../../../../lib/configFilesChanged';
-import { ChevronDown, ChevronRight, Cpu, Download, Loader2, Mic, Play, Plug, Smile, Square, Trash2, Upload, Wand2 } from 'lucide-react';
+import { BookA, ChevronDown, ChevronRight, Cpu, Download, Loader2, Mic, Play, Plug, Smile, Square, Trash2, Upload, Wand2 } from 'lucide-react';
 import { useIsWideScreen } from '../../../../hooks/useIsWideScreen';
-import { deleteTTSVoice, encodeTTSLatent, fetchTTSHealth, fetchTTSRuntimeModels, fetchTTSRuntimeProfiles, fetchTTSVoices, getTTSCharacterConfig, getTTSConfig, getTTSServerCapabilities, previewTTS, restartTTSRuntime, saveTTSConfig, setTTSRuntimeModel, setTTSRuntimeProfile, testTTSConnection, unloadTTSRuntimeModel, uploadTTSVoice } from '../../../../api/tts';
-import type { TTSConfig, TTSConnectionTestResult, TTSReadTarget, TTSResponseFormat, TTSRuntimeModel, TTSRuntimeProfilesResult, TTSRuntimeState, TTSServerCapabilitiesResult, TTSVoice } from '../../../../api/tts';
+import { deleteTTSModel, deleteTTSVoice, encodeTTSLatent, fetchIrodoriServerStatus, fetchTTSHealth, fetchTTSModelDownloadStatus, fetchTTSRuntimeModels, fetchTTSRuntimeProfiles, fetchTTSVoices, getTTSCharacterConfig, getTTSConfig, getTTSServerCapabilities, previewTTS, restartTTSRuntime, saveTTSConfig, setIrodoriServerDir, setTTSRuntimeModel, setTTSRuntimeProfile, startIrodoriServer, startIrodoriServerDownload, startTTSModelDownload, stopIrodoriServer, testTTSConnection, unloadTTSRuntimeModel, uploadTTSVoice } from '../../../../api/tts';
+import type { TTSConfig, TTSConnectionTestResult, TTSIrodoriServerStatus, TTSModelDownloadState, TTSReadTarget, TTSResponseFormat, TTSRuntimeCodecState, TTSRuntimeModel, TTSRuntimeModelsResult, TTSRuntimeProfilesResult, TTSRuntimeState, TTSServerCapabilitiesResult, TTSVoice } from '../../../../api/tts';
 import { getCharacterTags } from '../../../../api/files';
 import type { CharacterTagInfo } from '../../../../api/files';
 import { fetchCharacterVoiceSummary } from '../../../../api/material';
 import { resolveMessage, type I18NCatalog } from '../../../../api/i18n';
 import { ConfirmDialog } from '../../../ConfirmDialog';
 import { ToggleSwitch } from '../../../common/ToggleSwitch';
+import { Button } from '../../../ui/Button';
+import { ReadingDictionaryModal } from '../../../tts/ReadingDictionaryModal';
 import type { SectionHandle } from '../sectionTypes';
 
 // 読み上げテストで「キャラの声」を選んだときの値の頭（後ろにキャラのフォルダ名が続く）
@@ -66,9 +68,16 @@ export const TTSSettingsPanel: React.FC<Props> = ({
     const [engineModelSel, setEngineModelSel] = useState('');
     const [engineProfiles, setEngineProfiles] = useState<TTSRuntimeProfilesResult | null>(null);
     const [engineProfileSel, setEngineProfileSel] = useState('');
+    const [enginePrecisionSel, setEnginePrecisionSel] = useState('');
     const [engineBusy, setEngineBusy] = useState(false);
     const [engineNotice, setEngineNotice] = useState('');
     const [isRestartConfirmOpen, setIsRestartConfirmOpen] = useState(false);
+    // モデルのダウンロード・削除（AlSlime 用サーバーだけが一覧に状態を返す）
+    const [engineCodec, setEngineCodec] = useState<TTSRuntimeCodecState | null>(null);
+    const [engineDownloadedCount, setEngineDownloadedCount] = useState<number | null>(null);
+    const [engineDownload, setEngineDownload] = useState<TTSModelDownloadState | null>(null);
+    const [deleteModelTarget, setDeleteModelTarget] = useState<TTSRuntimeModel | null>(null);
+    const downloadPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
     // ボイス管理セクション（P2#1）。
     const [isVoicesOpen, setIsVoicesOpen] = useState(part === 'voices');
     const [voices, setVoices] = useState<TTSVoice[]>([]);
@@ -90,6 +99,8 @@ export const TTSSettingsPanel: React.FC<Props> = ({
     const [testAudioUrl, setTestAudioUrl] = useState<string | null>(null);
     const testAbortRef = useRef<AbortController | null>(null);
     const testTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    // 読み仮名辞書の窓（声のタブの読み上げテストから開く）
+    const [isReadingDictionaryOpen, setIsReadingDictionaryOpen] = useState(false);
     const [previewingId, setPreviewingId] = useState<string | null>(null);
     const [uploadVoiceId, setUploadVoiceId] = useState('');
     const [uploadFile, setUploadFile] = useState<File | null>(null);
@@ -118,6 +129,16 @@ export const TTSSettingsPanel: React.FC<Props> = ({
     const [isNarratorOpen, setIsNarratorOpen] = useState(false);
     // 文体指示（絵文字）セクション（要件9.8: トグルは設定画面と準備・調整欄の両方へ配置）。
     const [isEmojiStyleOpen, setIsEmojiStyleOpen] = useState(false);
+    // Irodori-TTS 本体（同じ PC）の取得・起動・停止。接続先がこの PC のときだけ区画を出す
+    const [irodoriStatus, setIrodoriStatus] = useState<TTSIrodoriServerStatus | null>(null);
+    const [irodoriBusy, setIrodoriBusy] = useState(false);
+    const [irodoriStarting, setIrodoriStarting] = useState(false);
+    // パス欄の入力中の値。null は未編集（保存済みの値を出す）
+    const [irodoriDirInput, setIrodoriDirInput] = useState<string | null>(null);
+    const [irodoriNotice, setIrodoriNotice] = useState('');
+    const [isIrodoriLogOpen, setIsIrodoriLogOpen] = useState(false);
+    const irodoriPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const irodoriStartAbortRef = useRef(false);
     // 声の削除のときに、その声を使っているキャラを調べるためのキャラ一覧
     const [ttsCharacters, setTtsCharacters] = useState<CharacterTagInfo[]>([]);
     // 設定を読めなかった（刷新前と同じく、読めなかったことを出す）
@@ -194,17 +215,137 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                 fetchTTSRuntimeProfiles(backendUrl),
             ]);
             setEngineSupported(true);
-            setEngineModels(modelsRes.models);
-            setEngineRuntime(modelsRes.runtime);
-            setEngineModelSel(modelsRes.runtime.selected_checkpoint ?? modelsRes.models[0]?.checkpoint ?? '');
+            applyRuntimeModels(modelsRes);
+            setEngineModelSel(prev => (
+                prev && modelsRes.models.some(m => m.checkpoint === prev)
+                    ? prev
+                    : modelsRes.runtime.selected_checkpoint ?? modelsRes.models[0]?.checkpoint ?? ''
+            ));
             setEngineProfiles(profilesRes);
             setEngineProfileSel(profilesRes.selectedProfile || profilesRes.profiles[0]?.id || '');
+            setEnginePrecisionSel(profilesRes.selectedPrecision || profilesRes.precisions[0]?.id || '');
         } catch (error) {
             console.error('[TTSSettingsPanel] engine info load failed:', error);
             setEngineSupported(false);
         } finally {
             setEngineBusy(false);
         }
+    };
+
+    // 一覧の応答（取得と削除で同じ形）を状態へ写す。ダウンロードが進行中なら進み具合の取得を続ける
+    const applyRuntimeModels = (res: TTSRuntimeModelsResult) => {
+        setEngineModels(res.models);
+        setEngineRuntime(res.runtime);
+        setEngineCodec(res.codec ?? null);
+        setEngineDownloadedCount(typeof res.downloadedCount === 'number' ? res.downloadedCount : null);
+        setEngineDownload(res.download ?? null);
+        if (res.download?.active) {
+            startDownloadPolling();
+        } else {
+            stopDownloadPolling();
+        }
+    };
+
+    const stopDownloadPolling = () => {
+        if (downloadPollRef.current) {
+            clearInterval(downloadPollRef.current);
+            downloadPollRef.current = null;
+        }
+    };
+
+    // 1秒ごとに進み具合を取り、終わったら一覧を取り直す
+    const startDownloadPolling = () => {
+        if (downloadPollRef.current) return;
+        downloadPollRef.current = setInterval(async () => {
+            try {
+                const state = await fetchTTSModelDownloadStatus(backendUrl);
+                if (state.active) {
+                    setEngineDownload(state);
+                    return;
+                }
+                stopDownloadPolling();
+                if (state.phase === 'done') {
+                    setEngineDownload(null);
+                    showEngineNotice(t('tts.engine.downloadDone', 'ダウンロードが完了しました'));
+                } else {
+                    setEngineDownload(state);
+                    showEngineNotice(t('tts.engine.downloadFailed', 'ダウンロードに失敗しました'));
+                }
+                void loadEngineInfo();
+            } catch (error) {
+                console.error('[TTSSettingsPanel] download status failed:', error);
+                // 一時的な通信失敗では監視を続け、復旧後の完了・失敗を反映する。
+            }
+        }, 1000);
+    };
+    useEffect(() => stopDownloadPolling, []);
+
+    const handleEngineModelDownload = async () => {
+        if (!engineModelSel || engineBusy || engineDownload?.active) return;
+        setEngineBusy(true);
+        try {
+            const res = await startTTSModelDownload(backendUrl, engineModelSel);
+            if (res.status === 'started') {
+                setEngineDownload(res.download);
+                showEngineNotice(t('tts.engine.downloadStarted', 'ダウンロードを始めました'));
+                startDownloadPolling();
+            } else {
+                showEngineNotice(t('tts.engine.downloadAlready', 'このモデルはダウンロード済みです'));
+                void loadEngineInfo();
+            }
+        } catch (error) {
+            console.error('[TTSSettingsPanel] model download failed:', error);
+            showEngineNotice(t('tts.engine.downloadStartFailed', 'ダウンロードを始められませんでした'));
+        } finally {
+            setEngineBusy(false);
+        }
+    };
+
+    const handleEngineModelDelete = async () => {
+        const target = deleteModelTarget;
+        setDeleteModelTarget(null);
+        if (!target || engineBusy) return;
+        setEngineBusy(true);
+        showEngineNotice(t('tts.engine.deleting', 'モデルを削除しています...'));
+        try {
+            const res = await deleteTTSModel(backendUrl, target.checkpoint);
+            applyRuntimeModels(res);
+            showEngineNotice(t('tts.engine.deleteDone', 'モデルを削除しました'));
+        } catch (error) {
+            console.error('[TTSSettingsPanel] model delete failed:', error);
+            showEngineNotice(t('tts.engine.deleteFailed', 'モデルを削除できませんでした'));
+        } finally {
+            setEngineBusy(false);
+        }
+    };
+
+    // 選択欄の1行。「名前（約 3.1 GB・ダウンロード済み）」。古い形の一覧（状態なし）は名前だけ
+    const modelOptionLabel = (model: TTSRuntimeModel): string => {
+        if (model.custom) return `${model.name}（${t('tts.engine.stateCustom', '手動指定')}）`;
+        if (typeof model.downloaded !== 'boolean') return model.name;
+        const size = typeof model.approx_size_gb === 'number'
+            ? `${t('tts.engine.approxSize', '約')} ${model.approx_size_gb} GB・`
+            : '';
+        const state = model.downloaded
+            ? t('tts.engine.stateDownloaded', 'ダウンロード済み')
+            : t('tts.engine.stateNotDownloaded', '未ダウンロード');
+        return `${model.name}（${size}${state}）`;
+    };
+    const formatMB = (bytes: number) => Math.round(bytes / (1024 * 1024)).toLocaleString();
+    const selectedEngineModel = engineModels.find(m => m.checkpoint === engineModelSel) ?? null;
+    // 状態を返さない古い一覧や手動指定は、ダウンロード済みとして扱う
+    const selectedModelDownloaded = selectedEngineModel?.downloaded !== false;
+    // ロード・オフロードの応答で更新される現在の状態を使う。一覧の loaded は取得時点の値。
+    const selectedModelInUse = selectedEngineModel !== null
+        && engineRuntime.selected_checkpoint === selectedEngineModel.checkpoint
+        && (engineRuntime.loaded === true || engineRuntime.loading === true);
+    const downloadActive = engineDownload?.active === true;
+
+    // 接続確認でモデルが無いと分かったときに、エンジン管理を開く
+    const openEngineSection = () => {
+        setEngineSupported(true);
+        setIsEngineOpen(true);
+        if (engineModels.length === 0) void loadEngineInfo();
     };
 
     const toggleEngineSection = () => {
@@ -256,7 +397,11 @@ export const TTSSettingsPanel: React.FC<Props> = ({
         if (!engineProfileSel || engineBusy) return;
         setEngineBusy(true);
         try {
-            await setTTSRuntimeProfile(backendUrl, engineProfileSel);
+            await setTTSRuntimeProfile(
+                backendUrl,
+                engineProfileSel,
+                (engineProfiles?.precisions.length ?? 0) > 0 ? enginePrecisionSel : undefined,
+            );
             const profilesRes = await fetchTTSRuntimeProfiles(backendUrl);
             setEngineProfiles(profilesRes);
             showEngineNotice(profilesRes.restartRequired
@@ -336,6 +481,10 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                 setClearApiKey(false);
                 setIsDirty(false);
                 showNotice(t('tts.settings.saved', '保存しました'));
+                if (part === 'settings') {
+                    await loadIrodoriStatus();
+                    await loadEngineInfo();
+                }
                 return true;
             }
             showNotice(t('tts.settings.saveFailed', '保存に失敗しました'));
@@ -388,6 +537,172 @@ export const TTSSettingsPanel: React.FC<Props> = ({
         } finally {
             setIsTesting(false);
         }
+    };
+
+    // ---- Irodori-TTS 本体（同じ PC） ----
+
+    const stopIrodoriPolling = () => {
+        if (irodoriPollRef.current) {
+            clearInterval(irodoriPollRef.current);
+            irodoriPollRef.current = null;
+        }
+    };
+
+    const loadIrodoriStatus = async (): Promise<TTSIrodoriServerStatus | null> => {
+        try {
+            const st = await fetchIrodoriServerStatus(backendUrl);
+            setIrodoriStatus(st);
+            if (st.download.active) startIrodoriDownloadPolling();
+            return st;
+        } catch (error) {
+            console.error('[TTSSettingsPanel] irodori status failed:', error);
+            setIrodoriStatus(null);
+            return null;
+        }
+    };
+    useEffect(() => {
+        if (active && part === 'settings') void loadIrodoriStatus();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [active, part]);
+    useEffect(() => () => {
+        stopIrodoriPolling();
+        irodoriStartAbortRef.current = true;
+    }, []);
+
+    // 本体のダウンロード中は1秒ごとに進み具合を取る。取り終えたらその場所を保存する（要件6）
+    const startIrodoriDownloadPolling = () => {
+        if (irodoriPollRef.current) return;
+        irodoriPollRef.current = setInterval(async () => {
+            try {
+                const st = await fetchIrodoriServerStatus(backendUrl);
+                setIrodoriStatus(st);
+                if (st.download.active) return;
+                stopIrodoriPolling();
+                if (st.download.phase === 'done') {
+                    setIrodoriNotice(t('tts.server.downloadDone', 'ダウンロードが完了しました'));
+                    try {
+                        const saved = await setIrodoriServerDir(backendUrl, st.dir);
+                        setIrodoriStatus(saved);
+                        setIrodoriDirInput(null);
+                        setConfig(prev => (prev ? { ...prev, irodoriServerDir: st.dir } : prev));
+                    } catch (error) {
+                        console.error('[TTSSettingsPanel] irodori dir save after download failed:', error);
+                    }
+                } else {
+                    setIrodoriNotice(t('tts.server.downloadFailed', 'ダウンロードに失敗しました。もう一度ダウンロードしてください'));
+                }
+            } catch (error) {
+                console.error('[TTSSettingsPanel] irodori download status failed:', error);
+                stopIrodoriPolling();
+            }
+        }, 1000);
+    };
+
+    const handleIrodoriDownload = async () => {
+        if (irodoriBusy) return;
+        setIrodoriBusy(true);
+        setIrodoriNotice('');
+        try {
+            const st = await startIrodoriServerDownload(backendUrl);
+            setIrodoriStatus(st);
+            startIrodoriDownloadPolling();
+        } catch (error) {
+            console.error('[TTSSettingsPanel] irodori download failed:', error);
+            setIrodoriNotice(t('tts.server.downloadStartFailed', 'ダウンロードを始められませんでした'));
+        } finally {
+            setIrodoriBusy(false);
+        }
+    };
+
+    const handleIrodoriDirSave = async () => {
+        if (irodoriDirInput === null || irodoriBusy) return;
+        const next = irodoriDirInput;
+        setIrodoriBusy(true);
+        try {
+            const st = await setIrodoriServerDir(backendUrl, next);
+            setIrodoriStatus(st);
+            setIrodoriDirInput(null);
+            setConfig(prev => (prev ? { ...prev, irodoriServerDir: next.trim() } : prev));
+            setIrodoriNotice(t('tts.server.dirSaved', '保存場所を保存しました'));
+        } catch (error) {
+            console.error('[TTSSettingsPanel] irodori dir save failed:', error);
+            setIrodoriNotice(t('tts.server.dirSaveFailed', '保存場所を保存できませんでした'));
+        } finally {
+            setIrodoriBusy(false);
+        }
+    };
+
+    // 起動スクリプトを起動し、/health が応えるまで3秒ごとに待つ。初回準備中は20分まで待つ
+    const handleIrodoriStart = async () => {
+        if (irodoriBusy || irodoriStarting) return;
+        setIrodoriBusy(true);
+        setIrodoriNotice(t('tts.server.starting', '起動しています'));
+        let started: TTSIrodoriServerStatus;
+        try {
+            started = await startIrodoriServer(backendUrl);
+            setIrodoriStatus(started);
+        } catch (error) {
+            console.error('[TTSSettingsPanel] irodori start failed:', error);
+            setIrodoriNotice(t('tts.server.startFailed', '起動できませんでした'));
+            setIrodoriBusy(false);
+            return;
+        }
+        setIrodoriBusy(false);
+        setIrodoriStarting(true);
+        irodoriStartAbortRef.current = false;
+        const deadline = Date.now() + (started.prepared ? 120000 : 20 * 60000);
+        let healthy = false;
+        while (Date.now() < deadline && !irodoriStartAbortRef.current) {
+            await new Promise(resolve => setTimeout(resolve, 3000));
+            try {
+                const health = await fetchTTSHealth(backendUrl);
+                if ((health as { status?: string }).status === 'ok') {
+                    healthy = true;
+                    break;
+                }
+            } catch {
+                // 起動中は接続エラーが正常
+            }
+            try {
+                const cur = await fetchIrodoriServerStatus(backendUrl);
+                setIrodoriStatus(cur);
+                if (!cur.running) break;
+            } catch {
+                // 状態が取れなくても待ち続ける
+            }
+        }
+        setIrodoriStarting(false);
+        if (!irodoriStartAbortRef.current) {
+            setIrodoriNotice(healthy
+                ? t('tts.server.startDone', '起動しました')
+                : t('tts.server.startFailed', '起動できませんでした'));
+            if (healthy) await loadEngineInfo();
+        }
+        void loadIrodoriStatus();
+    };
+
+    const handleIrodoriStop = async () => {
+        if (irodoriBusy) return;
+        setIrodoriBusy(true);
+        irodoriStartAbortRef.current = true;
+        try {
+            const st = await stopIrodoriServer(backendUrl);
+            setIrodoriStatus(st);
+            setIrodoriNotice(t('tts.server.stopDone', '停止しました'));
+        } catch (error) {
+            console.error('[TTSSettingsPanel] irodori stop failed:', error);
+            setIrodoriNotice(t('tts.server.stopFailed', '停止できませんでした'));
+        } finally {
+            setIrodoriBusy(false);
+        }
+    };
+
+    const irodoriStateLabel = (st: TTSIrodoriServerStatus): string => {
+        if (st.running) return t('tts.server.stateRunning', '起動中');
+        if (st.externalRunning) return t('tts.server.stateExternal', 'AlSlime の外で起動中');
+        if (!st.installed) return t('tts.server.stateNotInstalled', '未導入');
+        if (!st.prepared) return t('tts.server.stateNotPrepared', '導入済み（初回準備がまだ）');
+        return t('tts.server.stateStopped', '停止中');
     };
 
     const loadVoices = async (): Promise<TTSVoice[] | null> => {
@@ -769,7 +1084,29 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                                             </span>
                                                         </div>
                                                     ))}
+                                                    {/* AlSlime 用サーバーだけ、ダウンロード済みのモデル数も出す */}
+                                                    {testResult.runtimeApi && (
+                                                        <div className="flex items-center gap-2">
+                                                            <span className={(testResult.downloadedModels ?? -1) > 0 ? 'text-ok' : 'text-warn'}>
+                                                                {(testResult.downloadedModels ?? -1) > 0 ? '✓' : '!'}
+                                                            </span>
+                                                            <span>
+                                                                {t('tts.connection.checkDownloaded', 'ダウンロード済みのモデル')}: {(testResult.downloadedModels ?? -1) < 0 ? '?' : testResult.downloadedModels}
+                                                            </span>
+                                                        </div>
+                                                    )}
                                                 </div>
+                                                {testResult.runtimeApi && testResult.downloadedModels === 0 && (
+                                                    <div className="text-xs text-warn border-t border-line-strong pt-2 space-y-1">
+                                                        <p>{t('tts.connection.noModelsNotice', 'モデルがまだダウンロードされていません。エンジン管理からモデルを選んでダウンロードしてください。')}</p>
+                                                        <button
+                                                            onClick={openEngineSection}
+                                                            className="px-2 py-1 text-xs border border-warn rounded hover:bg-warn/10 transition-colors"
+                                                        >
+                                                            {t('tts.connection.openEngine', 'エンジン管理を開く')}
+                                                        </button>
+                                                    </div>
+                                                )}
                                                 {health && (
                                                     <div className="text-xs text-fg-muted border-t border-line-strong pt-2 space-y-0.5">
                                                         {health.model?.id && (
@@ -836,6 +1173,133 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                             className="w-24 bg-surface border border-line-strong text-fg text-sm rounded px-3 py-2 outline-none focus:border-accent"
                                         />
                                     </div>
+                                    {/* Irodori-TTS 本体（このPC）。接続先がこの PC のときだけ出す */}
+                                    {irodoriStatus && (irodoriStatus.localHost || irodoriStatus.running) && (
+                                        <div className="border-t border-line-strong pt-3 space-y-2">
+                                            <div className="flex flex-wrap items-center gap-2 text-sm">
+                                                <span className="font-medium text-fg">{t('tts.server.section', 'Irodori-TTS本体（このPC）')}</span>
+                                                <span className={irodoriStatus.running ? 'text-xs text-ok' : 'text-xs text-fg-muted'}>{irodoriStateLabel(irodoriStatus)}</span>
+                                                <button
+                                                    onClick={() => void loadIrodoriStatus()}
+                                                    disabled={irodoriBusy}
+                                                    className="px-2 py-1 text-xs border border-line-strong rounded text-fg-muted hover:bg-surface-2 transition-colors disabled:opacity-50"
+                                                >
+                                                    {t('tts.voices.reload', '再読込')}
+                                                </button>
+                                            </div>
+                                            {!irodoriStatus.installed && !irodoriStatus.download.active && (
+                                                <p className="text-xs text-warn">
+                                                    {t('tts.server.notInstalledNotice', 'このPCに Irodori-TTS がまだありません。下のボタンでダウンロードできます（本体のみ。モデルは別途エンジン管理から）')}
+                                                </p>
+                                            )}
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <button
+                                                    onClick={() => void handleIrodoriDownload()}
+                                                    disabled={irodoriBusy || irodoriStatus.running || irodoriStatus.externalRunning || irodoriStatus.download.active}
+                                                    className="flex items-center gap-1.5 px-3 py-2 text-sm bg-accent hover:brightness-110 text-on-accent rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                                >
+                                                    {irodoriStatus.download.active ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+                                                    {irodoriStatus.installed ? t('tts.server.redownload', '再ダウンロード（更新）') : t('tts.server.download', 'ダウンロード')}
+                                                </button>
+                                                {irodoriStatus.download.phase === 'downloading' && (
+                                                    <span className="text-xs text-fg-muted">
+                                                        {irodoriStatus.download.totalBytes > 0
+                                                            ? `${t('tts.server.downloading', '取得中')} ${Math.min(100, Math.round(irodoriStatus.download.downloadedBytes * 100 / irodoriStatus.download.totalBytes))}%`
+                                                            : `${t('tts.server.downloading', '取得中')} ${formatMB(irodoriStatus.download.downloadedBytes)} MB`}
+                                                    </span>
+                                                )}
+                                                {irodoriStatus.download.phase === 'extracting' && (
+                                                    <span className="text-xs text-fg-muted">{t('tts.server.extracting', '展開中')}</span>
+                                                )}
+                                                {irodoriStatus.download.phase === 'error' && (
+                                                    <span className="text-xs text-danger">
+                                                        {t('tts.server.downloadFailed', 'ダウンロードに失敗しました。もう一度ダウンロードしてください')}{irodoriStatus.download.error ? `: ${irodoriStatus.download.error}` : ''}
+                                                    </span>
+                                                )}
+                                            </div>
+                                            {irodoriStatus.download.active && (
+                                                <div className="h-1.5 w-full rounded bg-surface-2 overflow-hidden">
+                                                    <div
+                                                        className={irodoriStatus.download.totalBytes > 0 ? 'h-full bg-accent transition-all' : 'h-full w-1/3 bg-accent animate-pulse'}
+                                                        style={irodoriStatus.download.totalBytes > 0 ? { width: `${Math.min(100, irodoriStatus.download.downloadedBytes * 100 / irodoriStatus.download.totalBytes)}%` } : undefined}
+                                                    />
+                                                </div>
+                                            )}
+                                            <div>
+                                                <label className="block text-xs text-fg-muted mb-1">
+                                                    {t('tts.server.dir', '保存場所')}
+                                                </label>
+                                                <div className={isWideScreen ? 'flex items-center gap-2' : 'flex flex-col gap-2'}>
+                                                    <input
+                                                        type="text"
+                                                        value={irodoriDirInput ?? (config.irodoriServerDir || '')}
+                                                        placeholder={irodoriStatus.dirDefault}
+                                                        onChange={e => setIrodoriDirInput(e.target.value)}
+                                                        disabled={irodoriBusy || irodoriStatus.running || irodoriStatus.download.active}
+                                                        className="flex-1 w-full min-w-0 bg-surface border border-line-strong text-fg text-sm rounded px-3 py-2 outline-none focus:border-accent disabled:opacity-50"
+                                                    />
+                                                    <button
+                                                        onClick={() => void handleIrodoriDirSave()}
+                                                        disabled={irodoriDirInput === null || irodoriBusy || irodoriStatus.running || irodoriStatus.download.active}
+                                                        className="shrink-0 px-3 py-2 text-sm border border-accent/60 text-accent hover:bg-accent-soft rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                                    >
+                                                        {t('tts.server.dirSave', '保存')}
+                                                    </button>
+                                                    <button
+                                                        onClick={() => setIrodoriDirInput('')}
+                                                        disabled={irodoriBusy || irodoriStatus.running || irodoriStatus.download.active}
+                                                        className="shrink-0 px-3 py-2 text-sm border border-line-strong text-fg-muted hover:bg-surface-2 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                                    >
+                                                        {t('tts.server.dirReset', '既定に戻す')}
+                                                    </button>
+                                                </div>
+                                                <p className="mt-1 text-xs text-fg-muted">
+                                                    {t('tts.server.dirHint', '空のときは既定の場所になります。いまの場所')}: {irodoriStatus.dir}
+                                                </p>
+                                            </div>
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <button
+                                                    onClick={() => void handleIrodoriStart()}
+                                                    disabled={irodoriBusy || irodoriStarting || !irodoriStatus.installed || irodoriStatus.running || irodoriStatus.externalRunning || irodoriStatus.download.active}
+                                                    className="flex items-center gap-1.5 px-3 py-2 text-sm bg-accent hover:brightness-110 text-on-accent rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                                >
+                                                    {irodoriStarting ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
+                                                    {t('tts.server.start', '起動')}
+                                                </button>
+                                                <button
+                                                    onClick={() => void handleIrodoriStop()}
+                                                    disabled={irodoriBusy || !irodoriStatus.running}
+                                                    className="flex items-center gap-1.5 px-3 py-2 text-sm border border-danger text-danger hover:bg-danger/10 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                                >
+                                                    <Square size={14} />
+                                                    {t('tts.server.stop', '停止')}
+                                                </button>
+                                            </div>
+                                            {irodoriStatus.installed && !irodoriStatus.prepared && (
+                                                <p className="text-xs text-fg-muted">{t('tts.server.firstRunNotice', '初回は準備に時間がかかります（数GBの取得）')}</p>
+                                            )}
+                                            {irodoriStatus.externalRunning && (
+                                                <p className="text-xs text-warn">{t('tts.server.externalNotice', 'AlSlime の外で起動しています。止めるときは手で終了してください')}</p>
+                                            )}
+                                            {irodoriStatus.os === 'linux' && (
+                                                <p className="text-xs text-warn">{t('tts.server.linuxNotice', 'Linux では動作未確認です')}</p>
+                                            )}
+                                            {irodoriNotice && <p className="text-xs text-accent">{irodoriNotice}</p>}
+                                            {!irodoriStatus.running && irodoriStatus.lastExit !== null && irodoriStatus.lastExit !== 0 && irodoriStatus.lastLog.length > 0 && (
+                                                <div>
+                                                    <button
+                                                        onClick={() => setIsIrodoriLogOpen(prev => !prev)}
+                                                        className="text-xs text-fg-muted underline"
+                                                    >
+                                                        {t('tts.server.log', '直近の出力')}（{t('tts.server.exitCode', '終了コード')} {irodoriStatus.lastExit}）
+                                                    </button>
+                                                    {isIrodoriLogOpen && (
+                                                        <pre className="mt-1 max-h-40 overflow-auto text-xs bg-surface-2 rounded p-2 whitespace-pre-wrap">{irodoriStatus.lastLog.join('\n')}</pre>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
                             )}
                         </div>
@@ -888,6 +1352,14 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                     )}
                                     {engineModels.length > 0 && (
                                         <>
+                                            {engineDownloadedCount !== null && (
+                                                <p className="text-xs text-fg-muted">
+                                                    {t('tts.engine.summary', 'ダウンロード済みのモデル')}: {engineDownloadedCount} / {engineModels.filter(m => !m.custom).length}
+                                                    {engineCodec && !engineCodec.downloaded && (
+                                                        <> ・ {t('tts.engine.codecLine', '音声変換部品（約430MB）')}: {t('tts.engine.stateNotDownloaded', '未ダウンロード')}</>
+                                                    )}
+                                                </p>
+                                            )}
                                             <div className="flex flex-wrap items-center gap-2">
                                                 <label className="text-xs text-fg-muted">
                                                     {t('tts.engine.model', 'モデル')}
@@ -898,7 +1370,7 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                                     className="min-w-0 max-w-full bg-surface border border-line-strong text-fg text-sm rounded px-2 py-1.5 outline-none focus:border-accent"
                                                 >
                                                     {engineModels.map(model => (
-                                                        <option key={model.checkpoint} value={model.checkpoint}>{model.name}</option>
+                                                        <option key={model.checkpoint} value={model.checkpoint}>{modelOptionLabel(model)}</option>
                                                     ))}
                                                 </select>
                                                 <button
@@ -909,10 +1381,54 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                                     {t('tts.voices.reload', '再読込')}
                                                 </button>
                                             </div>
+                                            {/* 選んだモデルが未ダウンロードなら、ロードの代わりにダウンロードを出す */}
+                                            {!selectedModelDownloaded && (
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <button
+                                                        onClick={() => void handleEngineModelDownload()}
+                                                        disabled={engineBusy || downloadActive}
+                                                        className="flex items-center gap-1.5 px-3 py-2 text-sm bg-accent hover:brightness-110 text-on-accent rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                                    >
+                                                        <Download size={14} />
+                                                        {t('tts.engine.download', 'ダウンロード')}
+                                                    </button>
+                                                    {engineCodec && !engineCodec.downloaded && (
+                                                        <span className="text-xs text-fg-muted">+ {t('tts.engine.codecLine', '音声変換部品（約430MB）')}</span>
+                                                    )}
+                                                </div>
+                                            )}
+                                            {/* ダウンロードの進み具合（進行中と、失敗の直後） */}
+                                            {engineDownload && engineDownload.phase !== 'idle' && engineDownload.phase !== 'done' && (
+                                                <div className="space-y-1">
+                                                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                                                        {engineDownload.active && <Loader2 size={12} className="animate-spin text-accent" />}
+                                                        <span className={engineDownload.phase === 'error' ? 'text-danger' : 'text-fg-muted'}>
+                                                            {engineDownload.phase === 'error'
+                                                                ? `${t('tts.engine.downloadFailed', 'ダウンロードに失敗しました')}${engineDownload.error ? `: ${engineDownload.error}` : ''}`
+                                                                : engineDownload.phase === 'codec'
+                                                                    ? t('tts.engine.downloadCodec', '音声変換部品（約430MB）を取得中')
+                                                                    : typeof engineDownload.percent === 'number'
+                                                                        ? `${t('tts.engine.downloading', 'ダウンロード中')} ${engineDownload.percent}%（${formatMB(engineDownload.downloaded_bytes)} / ${formatMB(engineDownload.total_bytes)} MB）`
+                                                                        : `${t('tts.engine.downloading', 'ダウンロード中')}（${formatMB(engineDownload.downloaded_bytes)} MB ${t('tts.engine.downloadedBytes', '取得済み')}）`}
+                                                        </span>
+                                                        {engineDownload.checkpoint && (
+                                                            <span className="text-xs text-fg-muted">{engineModels.find(m => m.checkpoint === engineDownload.checkpoint)?.name ?? engineDownload.checkpoint}</span>
+                                                        )}
+                                                    </div>
+                                                    {engineDownload.active && (
+                                                        <div className="h-1.5 w-full rounded bg-surface-2 overflow-hidden">
+                                                            <div
+                                                                className={typeof engineDownload.percent === 'number' ? 'h-full bg-accent transition-all' : 'h-full w-1/3 bg-accent animate-pulse'}
+                                                                style={typeof engineDownload.percent === 'number' ? { width: `${Math.min(100, Math.max(0, engineDownload.percent))}%` } : undefined}
+                                                            />
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
                                             <div className="flex flex-wrap items-center gap-2">
                                                 <button
                                                     onClick={() => void handleEngineModelLoad()}
-                                                    disabled={engineBusy || !engineModelSel}
+                                                    disabled={engineBusy || !engineModelSel || !selectedModelDownloaded}
                                                     className="flex items-center gap-1.5 px-3 py-2 text-sm bg-accent hover:brightness-110 text-on-accent rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                                                 >
                                                     {engineBusy ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
@@ -925,6 +1441,17 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                                 >
                                                     {t('tts.engine.unload', 'オフロード')}
                                                 </button>
+                                                {selectedEngineModel && selectedEngineModel.downloaded === true && !selectedEngineModel.custom && (
+                                                    <button
+                                                        onClick={() => setDeleteModelTarget(selectedEngineModel)}
+                                                        disabled={engineBusy || selectedModelInUse || downloadActive}
+                                                        title={selectedModelInUse ? t('tts.engine.deleteBlocked', '先にオフロードしてください') : undefined}
+                                                        className="flex items-center gap-1.5 px-3 py-2 text-sm border border-danger text-danger hover:bg-danger/10 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                                    >
+                                                        <Trash2 size={14} />
+                                                        {t('tts.engine.delete', '削除')}
+                                                    </button>
+                                                )}
                                                 <span className="text-xs text-fg-muted">
                                                     {engineRuntime.loading
                                                         ? t('tts.connection.stateLoading', 'ロード中')
@@ -933,6 +1460,9 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                                             : t('tts.connection.stateUnloaded', '未ロード')}
                                                 </span>
                                             </div>
+                                            {selectedModelInUse && selectedEngineModel?.downloaded === true && !selectedEngineModel.custom && (
+                                                <p className="text-xs text-fg-muted">{t('tts.engine.deleteBlocked', '先にオフロードしてください')}</p>
+                                            )}
                                             <div className="flex flex-wrap items-center gap-2 border-t border-line-strong pt-3">
                                                 <label className="text-xs text-fg-muted">
                                                     {t('tts.engine.profile', '動作モード')}
@@ -946,6 +1476,23 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                                         <option key={profile.id} value={profile.id}>{t(`tts.engine.profileLabel.${profile.id}`, profile.label)}</option>
                                                     ))}
                                                 </select>
+                                                {/* 計算精度の切り替えに対応したサーバーのときだけ出す */}
+                                                {(engineProfiles?.precisions.length ?? 0) > 0 && (
+                                                    <>
+                                                        <label className="text-xs text-fg-muted">
+                                                            {t('tts.engine.precision', '計算精度')}
+                                                        </label>
+                                                        <select
+                                                            value={enginePrecisionSel}
+                                                            onChange={e => setEnginePrecisionSel(e.target.value)}
+                                                            className="bg-surface border border-line-strong text-fg text-sm rounded px-2 py-1.5 outline-none focus:border-accent"
+                                                        >
+                                                            {(engineProfiles?.precisions ?? []).map(precision => (
+                                                                <option key={precision.id} value={precision.id}>{t(`tts.engine.precisionLabel.${precision.id}`, precision.label)}</option>
+                                                            ))}
+                                                        </select>
+                                                    </>
+                                                )}
                                                 <button
                                                     onClick={() => void handleEngineProfileApply()}
                                                     disabled={engineBusy || !engineProfileSel}
@@ -956,6 +1503,7 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                                 {engineProfiles && (
                                                     <span className="text-xs text-fg-muted">
                                                         {t('tts.engine.activeProfile', '稼働中')}: {engineProfiles.activeProfile || t('tts.charAssign.voiceNone', '（未設定）')}
+                                                        {engineProfiles.activePrecision && ` / ${engineProfiles.activePrecision}`}
                                                     </span>
                                                 )}
                                             </div>
@@ -1298,6 +1846,11 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                             <div className="flex items-center gap-2 text-sm font-medium text-accent">
                                 <Play size={15} className="text-accent" />
                                 {t('tts.test.section', '読み上げテスト')}
+                                {/* 試聴ですぐ辞書の効きを確かめられるよう、読み上げテストの見出しに置く */}
+                                <Button size="sm" className="ml-auto" onClick={() => setIsReadingDictionaryOpen(true)}>
+                                    <BookA size={13} />
+                                    {t('tts.dictionary.open', '読み仮名辞書')}
+                                </Button>
                             </div>
                             <div>
                                 <label className="block text-xs text-fg-muted mb-1" htmlFor="tts-test-text">
@@ -1406,6 +1959,27 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                     </div>
                                     <p className="text-xs text-fg-muted">
                                         {t('tts.responseFormat.hint', 'mp3はIrodori-TTS-Server側にmp3エンコーダー（FFmpeg）が必要です。変更は以後の生成から適用されます。')}
+                                    </p>
+                                    {/* 生成のステップ数。入力確定（blur / Enter）で保存する。 */}
+                                    <label className="flex items-center gap-2 text-xs text-fg-muted">
+                                        {t('tts.numSteps.label', '生成のステップ数')}
+                                        <input
+                                            type="number"
+                                            min={1}
+                                            max={100}
+                                            step={1}
+                                            defaultValue={config.numSteps}
+                                            key={`steps-${config.numSteps}`}
+                                            onBlur={e => {
+                                                const v = Number(e.target.value);
+                                                if (Number.isInteger(v) && v >= 1 && v <= 100 && v !== config.numSteps) void persistConfigPatch({ numSteps: v });
+                                            }}
+                                            onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+                                            className="w-20 bg-surface border border-line-strong text-fg text-sm rounded px-2 py-1.5 outline-none focus:border-accent"
+                                        />
+                                    </label>
+                                    <p className="text-xs text-fg-muted">
+                                        {t('tts.numSteps.hint', '1〜100で指定します（既定は40）。少ないほど生成が速く、GPUの負荷も下がりますが、音質は落ちます。変更は以後の生成から適用されます。')}
                                     </p>
                                     {/* 間の設定: チャンク間の無音（結合と逐次再生で同じ値）と TURN 間の間（通し再生で待つ）。
                                         入力確定（blur / Enter）で保存する。 */}
@@ -1543,6 +2117,24 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                 onYes={() => void handleEngineRestart()}
                 onNo={() => setIsRestartConfirmOpen(false)}
                 onCancel={() => setIsRestartConfirmOpen(false)}
+                uiCatalog={uiCatalog}
+            />
+            {/* モデルの削除の確認（保存場所から消える。容量も示す） */}
+            <ConfirmDialog
+                isOpen={deleteModelTarget !== null}
+                title={t('tts.engine.deleteTitle', 'モデルの削除')}
+                message={`${t('tts.engine.deleteMessage', '次のモデルを保存場所から削除します。よろしいですか？')}\n${deleteModelTarget?.name ?? ''}${typeof deleteModelTarget?.approx_size_gb === 'number'
+                    ? `\n${t('tts.engine.deleteFrees', '空く容量')}: ${t('tts.engine.approxSize', '約')} ${deleteModelTarget.approx_size_gb} GB`
+                    : ''}`}
+                onYes={() => void handleEngineModelDelete()}
+                onNo={() => setDeleteModelTarget(null)}
+                onCancel={() => setDeleteModelTarget(null)}
+                uiCatalog={uiCatalog}
+            />
+            <ReadingDictionaryModal
+                open={isReadingDictionaryOpen}
+                onClose={() => setIsReadingDictionaryOpen(false)}
+                backendUrl={backendUrl}
                 uiCatalog={uiCatalog}
             />
         </div>

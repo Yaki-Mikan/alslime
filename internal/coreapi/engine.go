@@ -26,17 +26,23 @@ type Engine interface {
 	Regenerate(ctx context.Context, req Request) (Response, error)
 }
 
-// Request is the provider-agnostic request passed to Gemini/Claude/Antigravity.
+// Request is the provider-agnostic request passed to Gemini/Claude/Antigravity/Muse.
 type Request struct {
-	Payload        chatjobs.Payload
-	Session        sessions.UnifiedSession
-	UserMessage    string
-	Prompt         string
-	ModelType      sessions.ModelType
-	Locale         PromptLocale
-	IsNewSession   bool
+	Payload      chatjobs.Payload
+	Session      sessions.UnifiedSession
+	UserMessage  string
+	Prompt       string
+	ModelType    sessions.ModelType
+	Locale       PromptLocale
+	IsNewSession bool
+	// MethodCContext / MethodCHistory は、送信のたびに会話を作り直すプロバイダ
+	//（Antigravity・Muse）専用。設定の節と確定済みの履歴を「読み込んだ体」で渡す材料。
 	MethodCContext []string
 	MethodCHistory []MethodCHistoryMessage
+	// ContextEntries は今回の送信で組み立てた設定エントリ（1 ファイル 1 件。filePath・content 等）。
+	// 送信のたびに会話を作り直すプロバイダ（Muse）が、設定ファイルを 1 件ずつ実際のパスで
+	// 読み込ませるのに使う。通常送信・再生成の両方で入り、0 件なら 0 件のまま（保存済みの設定へ戻さない）。
+	ContextEntries []any
 	// Messages / APITarget は openai_compat 専用（MethodC系と同じ
 	// プロバイダ専用フィールドのパターン）。
 	Messages  []ChatMessage     `json:"messages,omitempty"`

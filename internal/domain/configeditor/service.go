@@ -155,6 +155,8 @@ type ProviderInstructionStatus struct {
 	Label  string `json:"label"`
 	File   string `json:"file"`
 	Exists bool   `json:"exists"`
+	// HasDefault は同梱デフォルトへ戻せるか（UI の「デフォルトに戻す」の出し分け用）。
+	HasDefault bool `json:"hasDefault"`
 }
 
 // ListProviderInstructions は指示ファイル定義と存在有無を返す。
@@ -166,7 +168,7 @@ func (s *Service) ListProviderInstructions() ([]ProviderInstructionStatus, error
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, ProviderInstructionStatus{ID: p.ID, Label: p.Label, File: p.File, Exists: exists})
+		out = append(out, ProviderInstructionStatus{ID: p.ID, Label: p.Label, File: p.File, Exists: exists, HasDefault: !p.NoDefault})
 	}
 	return out, nil
 }

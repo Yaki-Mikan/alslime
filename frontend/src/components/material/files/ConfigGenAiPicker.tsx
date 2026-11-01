@@ -15,8 +15,10 @@ import {
     CONFIG_GEN_TEXT_FALLBACK_JA,
     MATERIAL_I18N_KEYS,
     MATERIAL_TEXT_FALLBACK_JA,
+    MUSE_EFFORT_I18N_KEY_BY_VALUE,
 } from '../../../constants/i18n';
 import { CLAUDE_EFFORT_VALUES } from '../../../constants/claude';
+import { museEffortOptions, museEffortsOf, normalizeMuseEffort } from '../../../constants/muse';
 import { cliProviderLabel } from '../../../constants/providers';
 import type { AntigravityThinking } from '../../../constants/antigravity';
 import type { ModelProvider } from '../../../hooks/useChat';
@@ -106,6 +108,16 @@ export const ConfigGenAiPicker: React.FC<Props> = ({ ai, uiCatalog, disabled = f
                                 disabled={disabled}
                                 onChange={ai.setEffort}
                                 options={CLAUDE_EFFORT_VALUES.map(v => ({ value: v, label: resolveMessage(uiCatalog, CLAUDE_EFFORT_I18N_KEY_BY_VALUE[v] || '', v || 'CLI default') }))}
+                            />
+                        </Field>
+                    )}
+                    {ai.provider === 'muse' && (
+                        <Field label={t(CONFIG_GEN_I18N_KEYS.effort)}>
+                            <Select
+                                value={normalizeMuseEffort(ai.effort, museEffortsOf(ai.providerModels.find(m => m.id === ai.model)))}
+                                disabled={disabled}
+                                onChange={ai.setEffort}
+                                options={museEffortOptions(museEffortsOf(ai.providerModels.find(m => m.id === ai.model))).map(v => ({ value: v, label: resolveMessage(uiCatalog, MUSE_EFFORT_I18N_KEY_BY_VALUE[v] || '', v || 'CLI default') }))}
                             />
                         </Field>
                     )}

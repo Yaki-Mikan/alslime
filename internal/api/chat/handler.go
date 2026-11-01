@@ -24,6 +24,9 @@ type Deps struct {
 	// ReplaceUserMessage は送信・保存される本文（置換設定を当てた後）を求める（coreapi.Core の同名メソッド）。
 	// nil なら置き換えず、受け取った本文をそのまま返す。
 	ReplaceUserMessage func(sessionID, message string, ssrpSettings any) string
+	// ActiveKind はセッションのアクティブなプロバイダ種別を返す。読めない・未設定なら空。
+	// nil ならモデル ID だけで種別を決める。
+	ActiveKind func(sessionID string) models.Kind
 }
 
 // Register は chat 系の最小 API を mux へ登録する。
@@ -46,6 +49,7 @@ type submitRequest struct {
 	ClaudeEffort              string   `json:"claudeEffort,omitempty"`
 	AntigravityThinking       string   `json:"antigravityThinking,omitempty"`
 	AntigravityMaxStreamCalls int      `json:"antigravityMaxStreamCalls,omitempty"`
+	MuseEffort                string   `json:"museEffort,omitempty"`
 	ResponseTimeoutMinutes    int      `json:"responseTimeoutMinutes,omitempty"`
 	EnableResponseBackup      bool     `json:"enableResponseBackup,omitempty"`
 }
@@ -60,6 +64,7 @@ type regenerateRequest struct {
 	ClaudeEffort              string   `json:"claudeEffort,omitempty"`
 	AntigravityThinking       string   `json:"antigravityThinking,omitempty"`
 	AntigravityMaxStreamCalls int      `json:"antigravityMaxStreamCalls,omitempty"`
+	MuseEffort                string   `json:"museEffort,omitempty"`
 	ResponseTimeoutMinutes    int      `json:"responseTimeoutMinutes,omitempty"`
 	EnableResponseBackup      bool     `json:"enableResponseBackup,omitempty"`
 }
@@ -121,12 +126,13 @@ func handleSubmit(deps Deps) http.HandlerFunc {
 			ClaudeEffort:              req.ClaudeEffort,
 			AntigravityThinking:       req.AntigravityThinking,
 			AntigravityMaxStreamCalls: req.AntigravityMaxStreamCalls,
+			MuseEffort:                req.MuseEffort,
 			ResponseTimeoutMinutes:    req.ResponseTimeoutMinutes,
 			EnableResponseBackup:      req.EnableResponseBackup,
 		}
 		added := deps.Queue.Add(jobsvc.Spec{
 			Type:      jobsvc.TypeChat,
-			Kind:      models.KindOf(req.Model),
+			Kind:      jobKind(deps, req.SessionID, req.Model, models.KindOf(req.Model)),
 			Label:     makeLabel(jobsvc.TypeChat, req.Message),
 			SessionID: req.SessionID,
 			Model:     req.Model,
@@ -170,12 +176,13 @@ func handleRegenerate(deps Deps) http.HandlerFunc {
 			ClaudeEffort:              req.ClaudeEffort,
 			AntigravityThinking:       req.AntigravityThinking,
 			AntigravityMaxStreamCalls: req.AntigravityMaxStreamCalls,
+			MuseEffort:                req.MuseEffort,
 			ResponseTimeoutMinutes:    req.ResponseTimeoutMinutes,
 			EnableResponseBackup:      req.EnableResponseBackup,
 		}
 		added := deps.Queue.Add(jobsvc.Spec{
 			Type:      jobsvc.TypeRegenerate,
-			Kind:      models.KindOf(req.Model),
+			Kind:      jobKind(deps, req.SessionID, req.Model, models.KindAntigravity),
 			Label:     makeLabel(jobsvc.TypeRegenerate, ""),
 			SessionID: req.SessionID,
 			Model:     req.Model,
@@ -276,6 +283,20 @@ func handleAbort(deps Deps) http.HandlerFunc {
 		}
 		writeJSON(w, abortResponse{Success: false, Message: msgKeyNoActiveProcess, MessageKey: msgKeyNoActiveProcess})
 	}
+}
+
+// jobKind はジョブの実行枠とキュー表示に使う種別を決める。
+// モデル未指定の既存セッションは、実行時にセッションのアクティブなプロバイダで動くため、
+// 受け付けでもそれに合わせる（空のモデル ID のまま判定すると Gemini に落ちる）。
+// unbound はセッションに種別が無いときに実行側が使う種別。
+func jobKind(deps Deps, sessionID, model string, unbound models.Kind) models.Kind {
+	if strings.TrimSpace(model) != "" || strings.TrimSpace(sessionID) == "" || deps.ActiveKind == nil {
+		return models.KindOf(model)
+	}
+	if kind := deps.ActiveKind(sessionID); kind != "" {
+		return kind
+	}
+	return unbound
 }
 
 func makeLabel(kind jobsvc.Type, message string) string {

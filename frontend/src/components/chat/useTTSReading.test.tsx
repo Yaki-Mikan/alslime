@@ -14,6 +14,7 @@ vi.mock('../../api/tts', async importOriginal => ({
     fetchTTSAudioIndex: vi.fn(),
     fetchTTSStatus: vi.fn(),
     resolveAuthedAudioUrl: vi.fn(async (url: string) => url),
+    fetchAudioObjectUrlOnce: vi.fn(async (url: string) => url),
     releaseAuthedAudioUrl: vi.fn(),
     cancelTTSJob: vi.fn(async () => {}),
 }));
@@ -394,6 +395,100 @@ describe('TTS通し再生の生成待ちと予約引き継ぎ', () => {
         await tick();
         expect(TestAudio.played).toEqual([path(SECOND)]);
         expect(result.current.activeMessageIds.size).toBe(0);
+    });
+
+    it('同じバブルの二重開始と、応答全体とその中のバブルの重なりだけを断る', async () => {
+        const { result } = renderReading();
+        await act(async () => { await result.current.start(FIRST, A, { playback: false }); });
+        await act(async () => { await result.current.start(FIRST, A, { playback: false }); });
+        await act(async () => { await result.current.start(FIRST, undefined, { playback: false }); });
+        await act(async () => { await result.current.start(FIRST, B, { playback: false }); });
+        await act(async () => { await result.current.start(SECOND, undefined, { playback: false }); });
+        await act(async () => { await result.current.start(SECOND, A, { playback: false }); });
+        expect(vi.mocked(api.startTTSRead).mock.calls.map(([, body]) => [body.messageId, body.turnId])).toEqual([
+            [FIRST, A], [FIRST, B], [SECOND, undefined],
+        ]);
+    });
+
+    describe('個別TURNの読み上げの順番待ち', () => {
+        const chunk = (turnId: string) => api.ttsChunkAudioPath('', SESSION, FIRST, turnId, 0, 'wav');
+        const chunkStatus = (turnId: string, status: TTSStatusResponse['status']): TTSStatusResponse => ({
+            jobId: jobId(FIRST, turnId), status,
+            progress: [{ seq: 1, kind: 'text', textKey: 'tts.chunk', args: [FIRST, turnId, '0', 'wav'] }],
+        });
+        beforeEach(() => {
+            config.sequentialPlayback = true;
+            config.chunkSilenceSeconds = 0;
+            config.playbackStartChunkCount = 1;
+            Object.defineProperty(URL, 'revokeObjectURL', { value: vi.fn(), configurable: true, writable: true });
+        });
+
+        it('同じ応答の別のバブルも生成を始め、再生は前が鳴り終わってから押した順に鳴らす', async () => {
+            const { result } = renderReading();
+            await act(async () => { await result.current.start(FIRST, A); });
+            await act(async () => { await result.current.start(FIRST, B); });
+            expect(api.startTTSRead).toHaveBeenCalledTimes(2);
+            statuses.set(jobId(FIRST, A), chunkStatus(A, 'processing'));
+            statuses.set(jobId(FIRST, B), chunkStatus(B, 'completed'));
+            await flush();
+            expect(TestAudio.played).toEqual([chunk(A)]);
+            statuses.set(jobId(FIRST, A), chunkStatus(A, 'completed'));
+            await tick();
+            expect(TestAudio.played).toEqual([chunk(A)]);
+            await endAudio();
+            expect(TestAudio.played).toEqual([chunk(A), chunk(B)]);
+        });
+
+        it('順番待ちのバブルは発言の切れ目の間を空けてから鳴らし、間の途中で停止したら鳴らさない', async () => {
+            config.turnGapSeconds = 1;
+            const { result } = renderReading();
+            await act(async () => { await result.current.start(FIRST, A); });
+            await act(async () => { await result.current.start(FIRST, B); });
+            await act(async () => { await result.current.start(FIRST, C); });
+            statuses.set(jobId(FIRST, A), chunkStatus(A, 'completed'));
+            statuses.set(jobId(FIRST, B), chunkStatus(B, 'completed'));
+            statuses.set(jobId(FIRST, C), chunkStatus(C, 'completed'));
+            await flush();
+            await endAudio();
+            expect(TestAudio.played).toEqual([chunk(A)]);
+            await act(async () => { await vi.advanceTimersByTimeAsync(999); });
+            expect(TestAudio.played).toEqual([chunk(A)]);
+            await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+            expect(TestAudio.played).toEqual([chunk(A), chunk(B)]);
+            await endAudio();
+            act(() => result.current.stopPlayback());
+            await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+            expect(TestAudio.played).toEqual([chunk(A), chunk(B)]);
+        });
+
+        it('停止すると順番待ちの読み上げも鳴らさない（生成は続ける）', async () => {
+            const { result } = renderReading();
+            await act(async () => { await result.current.start(FIRST, A); });
+            await act(async () => { await result.current.start(FIRST, B); });
+            statuses.set(jobId(FIRST, A), chunkStatus(A, 'processing'));
+            statuses.set(jobId(FIRST, B), chunkStatus(B, 'processing'));
+            await flush();
+            act(() => result.current.stopPlayback());
+            statuses.set(jobId(FIRST, A), chunkStatus(A, 'completed'));
+            statuses.set(jobId(FIRST, B), chunkStatus(B, 'completed'));
+            await tick();
+            expect(TestAudio.played).toEqual([chunk(A)]);
+            expect(api.cancelTTSJob).not.toHaveBeenCalled();
+        });
+
+        it('順番待ちのバブルをキャンセルすると、その分を飛ばして次へ進む', async () => {
+            const { result } = renderReading();
+            await act(async () => { await result.current.start(FIRST, A); });
+            await act(async () => { await result.current.start(FIRST, B); });
+            await act(async () => { await result.current.start(FIRST, C); });
+            statuses.set(jobId(FIRST, A), chunkStatus(A, 'completed'));
+            statuses.set(jobId(FIRST, C), chunkStatus(C, 'completed'));
+            act(() => result.current.cancel(`turn:${FIRST}:${B}`));
+            await flush();
+            expect(TestAudio.played).toEqual([chunk(A)]);
+            await endAudio();
+            expect(TestAudio.played).toEqual([chunk(A), chunk(C)]);
+        });
     });
 
     it('自動読み上げOFFでは生成せず、自動再生OFFでは生成だけ行う', async () => {

@@ -13,6 +13,7 @@ package modelsapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -45,6 +46,9 @@ const pingOutputLimit = 200
 type Deps struct {
 	// UserModels はユーザーモデル設定の取得・更新・マージを担う service。
 	UserModels *usermodelssvc.Service
+	// EnsureMuseModels は、Muse Code のモデル一覧が未取得か、本体が更新されたか、保存から時間が経っていれば裏で取り直す（nil 可）。
+	// 取り直しは待たない（今回の応答は保存済みの一覧で返す）。
+	EnsureMuseModels func()
 	// Checker は疎通確認の呼び出し口（EngineRouter を渡す）。
 	Checker chatflow.Engine
 	// Timeout は疎通確認1回の上限（チャット本体の CLI タイムアウトと同値を想定）。
@@ -72,6 +76,12 @@ func Register(mux *http.ServeMux, deps Deps) {
 	mux.HandleFunc(http.MethodPost+" "+config.APIPrefix+routeModelsPing, handlePing(deps, pingMu))
 }
 
+// userModelErrorDetails は保存時検証エラーの原因になったモデル（エラー本文の details）。
+type userModelErrorDetails struct {
+	ModelID   string `json:"modelId,omitempty"`
+	ModelName string `json:"modelName,omitempty"`
+}
+
 // modelsResponse は /api/models のレスポンス。
 // 旧 settings パッケージ時代（{ models: [...] }）と同形を保つ。
 type modelsResponse struct {
@@ -81,6 +91,9 @@ type modelsResponse struct {
 // handleModels はモデル一覧の正本（内蔵デフォルト＋ユーザー設定のマージ結果）を返す。
 func handleModels(deps Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
+		if deps.EnsureMuseModels != nil {
+			deps.EnsureMuseModels()
+		}
 		merged, err := deps.UserModels.Merged()
 		if err != nil {
 			apierror.Write(w, apierror.Internal(err))
@@ -147,6 +160,15 @@ func handlePostUser(deps Deps) http.HandlerFunc {
 		if err != nil {
 			if usermodelssvc.IsValidationError(err) {
 				// 検証エラーの Error() は i18n キーそのもの。
+				// 特定の行が原因なら、画面で示せるよう原因のモデルを details に載せる。
+				var rowErr *usermodelssvc.RowError
+				if errors.As(err, &rowErr) {
+					apierror.WriteWithDetails(w, http.StatusBadRequest, rowErr.Error(), userModelErrorDetails{
+						ModelID:   rowErr.ModelID,
+						ModelName: rowErr.ModelName,
+					})
+					return
+				}
 				apierror.Write(w, apierror.BadRequestKey(err.Error()))
 				return
 			}

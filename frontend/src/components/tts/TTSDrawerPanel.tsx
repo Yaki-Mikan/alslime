@@ -13,10 +13,12 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { AudioLines, ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
+import { AudioLines, BookA, ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
 import { fetchTTSVoices, getTTSConfig, saveTTSConfig } from '../../api/tts';
 import type { TTSConfig, TTSReadTarget, TTSResponseFormat, TTSVoice } from '../../api/tts';
 import { ToggleSwitch } from '../common/ToggleSwitch';
+import { Button } from '../ui/Button';
+import { ReadingDictionaryModal } from './ReadingDictionaryModal';
 import { resolveMessage, type I18NCatalog } from '../../api/i18n';
 
 interface Props {
@@ -32,6 +34,7 @@ export const TTSDrawerPanel: React.FC<Props> = ({ backendUrl, uiCatalog = null, 
     const [config, setConfig] = useState<TTSConfig | null>(null);
     const [voices, setVoices] = useState<TTSVoice[]>([]);
     const [loading, setLoading] = useState(false);
+    const [isDictionaryOpen, setIsDictionaryOpen] = useState(false);
 
     // パネルまたは欄が開くたびに設定とVoice一覧を読み直す（閉じている間の他画面での変更を拾う）。
     useEffect(() => {
@@ -132,6 +135,12 @@ export const TTSDrawerPanel: React.FC<Props> = ({ backendUrl, uiCatalog = null, 
                                     <option value="wav">wav</option>
                                     <option value="mp3">mp3</option>
                                 </select>
+                            </div>
+                            <div>
+                                <Button size="sm" onClick={() => setIsDictionaryOpen(true)}>
+                                    <BookA size={13} />
+                                    {t('tts.dictionary.open', '読み仮名辞書')}
+                                </Button>
                             </div>
                             {/* 発言の分け目の無音（秒）。設定画面の読み上げと同じ項目。欄を離れる／Enter で保存し、以後の生成から適用 */}
                             <div className="flex items-center gap-2">
@@ -250,6 +259,12 @@ export const TTSDrawerPanel: React.FC<Props> = ({ backendUrl, uiCatalog = null, 
                     )}
                 </div>
             )}
+            <ReadingDictionaryModal
+                open={isDictionaryOpen}
+                onClose={() => setIsDictionaryOpen(false)}
+                backendUrl={backendUrl}
+                uiCatalog={uiCatalog}
+            />
         </div>
     );
 };

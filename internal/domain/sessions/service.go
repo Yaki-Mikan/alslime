@@ -31,6 +31,8 @@ const (
 	ModelGemini      ModelType = "gemini"
 	ModelClaude      ModelType = "claude"
 	ModelAntigravity ModelType = "antigravity"
+	// ModelMuse は Muse Code（Meta の CLI）経路。送信のたびに会話ログを作り直す。
+	ModelMuse ModelType = "muse"
 	// ModelOpenAICompat は OpenAI 互換 API 経路。
 	// ネイティブ履歴・Binding を持たないステートレス方式（Method D）。
 	ModelOpenAICompat ModelType = "openai_compat"
@@ -82,6 +84,7 @@ type Bindings struct {
 	Gemini          *Binding  `json:"gemini,omitempty"`
 	Claude          *Binding  `json:"claude,omitempty"`
 	Antigravity     *Binding  `json:"antigravity,omitempty"`
+	Muse            *Binding  `json:"muse,omitempty"`
 }
 
 // UnifiedSession は配布版の統一セッション正本。
@@ -283,6 +286,7 @@ func (s *Service) LiveNativeSessionIDs() (map[ModelType]map[string]struct{}, err
 		ModelGemini:      {},
 		ModelClaude:      {},
 		ModelAntigravity: {},
+		ModelMuse:        {},
 	}
 	dir, err := s.ensureDir()
 	if err != nil {
@@ -320,6 +324,7 @@ func (s *Service) LiveNativeSessionIDs() (map[ModelType]map[string]struct{}, err
 		add(ModelGemini, session.Bindings.Gemini)
 		add(ModelClaude, session.Bindings.Claude)
 		add(ModelAntigravity, session.Bindings.Antigravity)
+		add(ModelMuse, session.Bindings.Muse)
 	}
 	return live, nil
 }
@@ -645,6 +650,8 @@ func modelTypeFromKind(kind models.Kind) ModelType {
 		return ModelGemini
 	case models.KindClaude:
 		return ModelClaude
+	case models.KindMuse:
+		return ModelMuse
 	case models.KindOpenAICompat:
 		return ModelOpenAICompat
 	default:

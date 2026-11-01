@@ -37,6 +37,8 @@ const baseConfig: ComfyUIConfig = {
     tagJudgeClaudeEffort: '',
     tagJudgeAntigravityModel: 'antigravity',
     tagJudgeAntigravityThinking: DEFAULT_ANTIGRAVITY_THINKING,
+    tagJudgeMuseModel: 'muse-wonder-1.0',
+    tagJudgeMuseEffort: '',
     tagJudgeOpenAICompatModel: '',
     tagJudgeTimeoutSeconds: 180,
     lightweightImageSave: { enabled: false, format: 'avif', quality: 92, lossless: false, effort: 4 },
@@ -142,6 +144,32 @@ describe('タグ判定・ワークフロー設定パネルの分析AI', () => {
             const saved = vi.mocked(saveComfyUIConfig).mock.calls.at(-1)?.[1];
             expect(saved?.tagJudgeProvider).toBe('openai_compat');
             expect(saved?.tagJudgeOpenAICompatModel).toBe(apiModel.id);
+        });
+    });
+
+    it('Muse Code の推論の深さはモデルの段階から出し、選べない値は CLI 既定へ落として保存する', async () => {
+        vi.mocked(getComfyUIConfig).mockResolvedValue({
+            ...baseConfig,
+            tagJudgeProvider: 'muse',
+            tagJudgeMuseModel: 'muse-spark-1.2',
+            tagJudgeMuseEffort: 'max',
+        });
+        vi.mocked(axios.get).mockImplementation(async (url: string) => (
+            url.includes('/api/models')
+                ? { data: { models: [
+                    { id: 'muse', name: 'Muse Code default (muse-wonder-1.0)', description: 'Muse Code default (muse-wonder-1.0)', provider: 'muse', efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] },
+                    { id: 'muse-spark-1.2', name: 'muse-spark-1.2', description: 'muse-spark-1.2', provider: 'muse', efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'] },
+                ] } }
+                : { data: {} }
+        ));
+        render(<TagJudgeWorkflowPanel backendUrl="http://backend.invalid" showHeading={false} stacked />);
+        await screen.findByText('分析AI');
+        await waitFor(() => expect(selectUnderLabel('分析モデル')).toHaveValue('muse-spark-1.2'));
+        const effort = selectUnderLabel('Muse 推論の深さ');
+        await waitFor(() => expect(Array.from(effort.options).map(o => o.value)).toEqual(['', 'minimal', 'low', 'medium', 'high', 'xhigh']));
+        await waitFor(() => {
+            const saved = vi.mocked(saveComfyUIConfig).mock.calls.at(-1)?.[1];
+            expect(saved?.tagJudgeMuseEffort).toBe('');
         });
     });
 });

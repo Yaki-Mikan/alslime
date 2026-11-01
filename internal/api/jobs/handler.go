@@ -118,6 +118,7 @@ type limitsRequest struct {
 	Gemini       *int `json:"gemini"`
 	Claude       *int `json:"claude"`
 	Antigravity  *int `json:"antigravity"`
+	Muse         *int `json:"muse"`
 	OpenAICompat *int `json:"openai_compat"`
 	// ComfyUI は global 枠から独立した画像生成の専用枠。
 	ComfyUI *int `json:"comfyui"`
@@ -131,7 +132,7 @@ func handlePostLimits(deps Deps) http.HandlerFunc {
 			return
 		}
 		// 指定された値は正の整数であること（クランプは manager 側）。
-		for _, v := range []*int{req.Global, req.Gemini, req.Claude, req.Antigravity, req.OpenAICompat, req.ComfyUI} {
+		for _, v := range []*int{req.Global, req.Gemini, req.Claude, req.Antigravity, req.Muse, req.OpenAICompat, req.ComfyUI} {
 			if v != nil && *v < 1 {
 				apierror.Write(w, apierror.BadRequestKey(errKeyInvalidProcessLimit))
 				return
@@ -153,6 +154,9 @@ func handlePostLimits(deps Deps) http.HandlerFunc {
 		if req.Antigravity != nil {
 			next.Antigravity = *req.Antigravity
 		}
+		if req.Muse != nil {
+			next.Muse = *req.Muse
+		}
 		if req.OpenAICompat != nil {
 			next.OpenAICompat = *req.OpenAICompat
 		}
@@ -168,6 +172,7 @@ func handlePostLimits(deps Deps) http.HandlerFunc {
 				"gemini":        updated.Gemini,
 				"claude":        updated.Claude,
 				"antigravity":   updated.Antigravity,
+				"muse":          updated.Muse,
 				"openai_compat": updated.OpenAICompat,
 				"comfyui":       updated.ComfyUI,
 			}}

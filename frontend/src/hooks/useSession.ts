@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from 'react';
 import axios from '../lib/axios';
 import { CHAT_VIEW_I18N_KEYS, CHAT_VIEW_TEXT_FALLBACK_JA } from '../constants/i18n';
 import { resolveMessage, type I18NCatalog } from '../api/i18n';
+import type { ModelProvider } from '../constants/providers';
 
 // 画面の再読込後に直前まで開いていたセッションへ戻るための保存先。
 // タブ単位で保持し、タブを閉じれば消える（AlSlime の再起動をまたいで保持する必要はない）。
@@ -33,7 +34,7 @@ export interface Session {
     // 最後に更新した日時（ミリ秒）。履歴の画面で月ごとに分けるのに使う
     timestamp?: number;
     isSSRP?: boolean;
-    modelType?: 'gemini' | 'claude' | 'antigravity' | 'openai_compat';
+    modelType?: ModelProvider;
     // 一覧ホバー時のツールチップ表示用（characters / situations は表示名解決済み）
     presetName?: string;
     characters?: string[];

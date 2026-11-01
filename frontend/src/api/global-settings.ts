@@ -10,6 +10,7 @@
 import axios from '../lib/axios';
 import type { ClaudeEffort, RegenerateClaudeEffort } from '../constants/claude';
 import type { AntigravityThinking } from '../constants/antigravity';
+import type { MuseEffort } from '../constants/muse';
 
 // グローバル設定の型定義
 export interface GlobalSettings {
@@ -24,6 +25,10 @@ export interface GlobalSettings {
     claudeChatEffort?: ClaudeEffort;   // 通常チャットでClaudeへ渡すeffort（空 = CLI既定）
     antigravityChatThinking?: AntigravityThinking; // 通常チャットでAntigravityへ渡すThinkingレベル
     regenerateClaudeEffort?: RegenerateClaudeEffort; // 別モデル再生成でClaudeへ渡すeffort（未保持 = Low）
+    museChatEffort?: MuseEffort;       // 通常チャットでMuse Codeへ渡す推論の深さ（空 = CLI既定）
+    regenerateMuseEffort?: MuseEffort; // 別モデル再生成でMuse Codeへ渡す推論の深さ（未保持 = そのモデルの一番低い段階）
+    museContributorMode?: boolean;     // Muse Code の Contributor Mode（true = on。無い・false = off。既定 off）
+    museResponseMode?: 'file' | 'stdout'; // Muse Code の応答の受け取り方（'file' = ファイル出力。それ以外・無い = 標準出力。既定は標準出力）
     regenerateAntigravityThinking?: AntigravityThinking; // 別モデル再生成でAntigravityへ渡すThinkingレベル（未保持 = Low）
     antigravityStreamGuardLimit?: number; // Antigravity streamGenerateContent 呼び出し上限
     chatResponseTimeoutMinutes?: number;  // 会話の応答を待つ時間（分）

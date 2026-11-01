@@ -68,6 +68,28 @@ func TestUpdateRejectsInvalid(t *testing.T) {
 	}
 }
 
+func TestUpdateRejectReportsCauseRow(t *testing.T) {
+	svc := New(&fakeStore{}, nil)
+	// 先に追加したモデルが後から内蔵になった場合、新しく足した行ではなくその行が原因として返る。
+	_, err := svc.Update(usermodelsstore.Data{Added: []models.UserModel{
+		{ID: "gemini-2.5-flash", Name: "先に追加したモデル"},
+		{ID: "newly-added"},
+	}})
+	var rowErr *RowError
+	if !errors.As(err, &rowErr) {
+		t.Fatalf("行が原因のエラーになるはず: %v", err)
+	}
+	if rowErr.ModelID != "gemini-2.5-flash" || rowErr.ModelName != "先に追加したモデル" {
+		t.Errorf("原因の行 = %+v", rowErr)
+	}
+	if !IsValidationError(err) || !errors.Is(err, ErrModelIDConflictsBuiltIn) {
+		t.Errorf("元のエラーで判定できるはず: %v", err)
+	}
+	if err.Error() != ErrModelIDConflictsBuiltIn.Error() {
+		t.Errorf("Error() は元の i18n キーのまま: %q", err.Error())
+	}
+}
+
 func TestUpdateAcceptsExplicitProvider(t *testing.T) {
 	svc := New(&fakeStore{}, nil)
 	defer models.SetUserKinds(nil)

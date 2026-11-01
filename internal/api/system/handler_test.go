@@ -1,6 +1,7 @@
 package system
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 
 	"alslime/internal/coreapi"
 	"alslime/internal/storage/paths"
+	"alslime/internal/system/aiusage"
 	"alslime/internal/system/backup"
 	"alslime/internal/system/cache"
 	"alslime/internal/system/clistatus"
@@ -88,6 +90,9 @@ func TestCLIStatusRoute(t *testing.T) {
 			ResolveAntigravity: func() (string, error) {
 				return filepath.Join("bin", "agy.exe"), nil
 			},
+			ResolveMuse: func() (string, error) {
+				return filepath.Join("muse", "muse-bin-1.4.13-R6996.1.exe"), nil
+			},
 			Stat: func(string) (os.FileInfo, error) {
 				return nil, nil
 			},
@@ -105,19 +110,19 @@ func TestCLIStatusRoute(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
 		t.Fatalf("decode failed: %v", err)
 	}
-	if len(got.CLIs) != 4 {
+	if len(got.CLIs) != 5 {
 		t.Fatalf("response unexpected: %#v", got)
 	}
-	// 発見（存在）は CLI 3 種で OK。認証は別軸（Windows の Antigravity は
+	// 発見（存在）は CLI 4 種で OK。認証は別軸（Windows の Antigravity は
 	// 資格ストアのため unknown となり集約へ影響するが、ここでは発見を検証する）。
-	for _, cli := range got.CLIs[:3] {
+	for _, cli := range got.CLIs[:4] {
 		if cli.Status != diagnostics.CheckOK {
 			t.Fatalf("cli discovery should be ok: %#v", cli)
 		}
 	}
 	// openai_compat は接続先読み出し口が未設定 → 未構成の warning。
-	if got.CLIs[3].ID != "openai_compat" || got.CLIs[3].Status != diagnostics.CheckWarning {
-		t.Fatalf("openai_compat unexpected: %#v", got.CLIs[3])
+	if got.CLIs[4].ID != "openai_compat" || got.CLIs[4].Status != diagnostics.CheckWarning {
+		t.Fatalf("openai_compat unexpected: %#v", got.CLIs[4])
 	}
 }
 
@@ -146,6 +151,63 @@ func TestCacheStatusRoute(t *testing.T) {
 	}
 	if got.Status != diagnostics.CheckOK || got.Exists {
 		t.Fatalf("response unexpected: %#v", got)
+	}
+}
+
+// fakeAIUsage は決まった取得結果を返す。
+type fakeAIUsage struct{ result aiusage.Result }
+
+func (f fakeAIUsage) Fetch(context.Context) aiusage.Result { return f.result }
+
+func TestAIUsageRoute(t *testing.T) {
+	root := t.TempDir()
+	resolver := paths.NewResolver(root)
+	want := aiusage.Result{Providers: []aiusage.ProviderUsage{{
+		Provider: aiusage.ProviderClaude,
+		Groups: []aiusage.Group{{
+			Kind:    aiusage.GroupAll,
+			Windows: []aiusage.WindowUsage{{Window: aiusage.WindowFiveHour, Remaining: 0.98, ResetsAt: "2026-10-17T01:20:00Z"}},
+		}},
+	}}}
+	cases := map[string]struct {
+		fetcher AIUsageFetcher
+		want    int
+	}{
+		"取れたCLIを返す": {fetcher: fakeAIUsage{result: want}, want: 1},
+		"取得口が無いと空":  {fetcher: nil, want: 0},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			Register(mux, Deps{
+				WorkspaceRoot: root,
+				ConfigCheck:   configcheck.New(resolver),
+				Cache:         cache.New(resolver),
+				Backup:        backup.New(resolver),
+				CLIStatus:     clistatus.Checker{},
+				AIUsage:       c.fetcher,
+			})
+
+			req := httptest.NewRequest(http.MethodGet, "/api/system/ai-usage", nil)
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status code=%d body=%s", rec.Code, rec.Body.String())
+			}
+			var got struct {
+				Providers []aiusage.ProviderUsage `json:"providers"`
+			}
+			if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+				t.Fatalf("decode failed: %v", err)
+			}
+			if got.Providers == nil || len(got.Providers) != c.want {
+				t.Fatalf("providers unexpected: %#v body=%s", got.Providers, rec.Body.String())
+			}
+			if c.want == 1 && got.Providers[0].Groups[0].Windows[0] != want.Providers[0].Groups[0].Windows[0] {
+				t.Fatalf("window unexpected: %#v", got.Providers[0])
+			}
+		})
 	}
 }
 

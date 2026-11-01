@@ -10,8 +10,10 @@ import type { CLIStatusEntry } from '../../api/config-gen';
 import { antigravityThinkingLevelsOf, normalizeAntigravityThinking, type AntigravityThinking } from '../../constants/antigravity';
 import type { Model, ModelProvider } from '../../hooks/useChat';
 import { modelProviderOf } from '../../hooks/useChat';
+import { MODEL_PROVIDERS } from '../../constants/providers';
 
-export const ALL_MODEL_PROVIDERS: ModelProvider[] = ['antigravity', 'claude', 'gemini', 'openai_compat'];
+/** 一覧の正本は constants/providers.ts。ここは従来の名前で参照する箇所のための別名 */
+export const ALL_MODEL_PROVIDERS: readonly ModelProvider[] = MODEL_PROVIDERS;
 
 /** CLI 検出状態。状態が取れないときは絞らない（既存 2 モーダルと同じ規則） */
 export const cliFound = (cliStatus: CLIStatusEntry[], p: ModelProvider): boolean => {

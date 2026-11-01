@@ -56,7 +56,7 @@ func (stubEngine) Regenerate(context.Context, coreapi.Request) (coreapi.Response
 type noopSweeper struct{}
 
 func (noopSweeper) SweepNative(time.Time) (int, int)         { return 0, 0 }
-func (noopSweeper) SweepSessionNatives(_, _, _ string)       {}
+func (noopSweeper) SweepSessionNatives(_, _, _, _ string)    {}
 
 type noopSidecar struct{}
 

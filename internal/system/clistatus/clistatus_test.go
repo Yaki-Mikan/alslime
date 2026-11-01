@@ -27,30 +27,37 @@ func TestCheck_AllCLIsFound(t *testing.T) {
 		ResolveGemini:      resolved(filepath.Join("bin", "gemini.cmd")),
 		ResolveClaude:      resolved(filepath.Join("bin", "claude.exe")),
 		ResolveAntigravity: resolved(filepath.Join("bin", "agy.exe")),
+		ResolveMuse:        resolved(filepath.Join("muse", "muse-bin-1.4.13-R6996.1.exe")),
+		WorkspaceAuth:      cliauth.WorkspacePaths{Muse: filepath.Join("ws", "roleplay", "auth", "muse", "muse", "auth.json")},
 		Stat: func(string) (os.FileInfo, error) {
 			return nil, nil
 		},
 	}
 
 	got := checker.Check()
-	if len(got.CLIs) != 4 {
+	if len(got.CLIs) != 5 {
 		t.Fatalf("clis len=%d", len(got.CLIs))
 	}
-	// 発見（存在）は CLI 3 種で OK（openai_compat は CLI ではないため別検証）。
-	for _, cli := range got.CLIs[:3] {
+	// 発見（存在）は CLI 4 種で OK（openai_compat は CLI ではないため別検証）。
+	for _, cli := range got.CLIs[:4] {
 		if cli.Status != diagnostics.CheckOK || cli.MessageKey != "diagnostics.cliFound" {
 			t.Fatalf("cli unexpected: %#v", cli)
 		}
 	}
 	// 表示用のコマンドは解決結果のファイル名だけ（ディレクトリは出さない）。
-	for i, want := range []string{"gemini.cmd", "claude.exe", "agy.exe"} {
+	for i, want := range []string{"gemini.cmd", "claude.exe", "agy.exe", "muse-bin-1.4.13-R6996.1.exe"} {
 		if got.CLIs[i].Command != want {
 			t.Fatalf("command[%d]=%q want %q", i, got.CLIs[i].Command, want)
 		}
 	}
+	// Muse Code は専用フォルダーの資格情報があれば ok。画面からサインインを始められる印が付く。
+	muse := got.CLIs[3]
+	if muse.ID != "muse" || muse.AuthStatus != "ok" || muse.Details["loginSupported"] != true {
+		t.Fatalf("muse unexpected: %#v", muse)
+	}
 	// openai_compat は接続先読み出し口が未設定 → 未構成の warning。
 	// 認証の段階は持たず、名前は文言キーで表示言語に合わせる。
-	compat := got.CLIs[3]
+	compat := got.CLIs[4]
 	if compat.ID != "openai_compat" || compat.Status != diagnostics.CheckWarning ||
 		compat.MessageKey != "cli.openaiCompat.notConfigured" || compat.AuthStatus != "" ||
 		compat.LabelKey != "cli.openaiCompat.label" {
