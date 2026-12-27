@@ -18,6 +18,7 @@ import { Button, SettingRow, TextField, Toggle } from '../../ui';
 import { ParameterSchemaEditorModal } from '../ParameterSchemaEditorModal';
 import { EmotionCatalogModal } from '../EmotionCatalogModal';
 import { ReplacementConfigModal } from '../../SSRP/ReplacementConfigModal';
+import { showAlert } from '../../AppDialogHost';
 import { RangeControl, SettingsGroup } from './parts';
 import { useSettingsDraft, type SectionCommonProps, type SectionHandle } from './sectionTypes';
 
@@ -70,7 +71,7 @@ export const ConversationSection = React.forwardRef<SectionHandle, ConversationS
             setRebuilding(true);
             try {
                 const result = await rebuildCharacterFilters();
-                window.alert(fill(t(SETTINGS_I18N_KEYS.tagMasterSuccess), {
+                void showAlert(fill(t(SETTINGS_I18N_KEYS.tagMasterSuccess), {
                     totalCharacters: result.stats.totalCharacters,
                     withTags: result.stats.withTags,
                     withoutTags: result.stats.withoutTags,
@@ -78,7 +79,7 @@ export const ConversationSection = React.forwardRef<SectionHandle, ConversationS
                     tags: result.tags.length,
                 }));
             } catch (error) {
-                window.alert(t(SETTINGS_I18N_KEYS.tagMasterFailure));
+                void showAlert(t(SETTINGS_I18N_KEYS.tagMasterFailure));
                 console.error(error);
             }
             setRebuilding(false);

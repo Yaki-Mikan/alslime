@@ -201,3 +201,50 @@ func TestDeleteSession_AI分析結果の保持も連動削除する(t *testing.T
 		t.Fatalf("連動削除の呼び出し想定外: %v", remover.deleted)
 	}
 }
+
+func TestDeleteSession_応答待ちを止める(t *testing.T) {
+	deps, cleanup := testDeps(t)
+	defer cleanup()
+	if err := deps.Sessions.Save(sessiondom.UnifiedSession{SchemaVersion: 1, SessionID: "s1", Title: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	added := deps.Queue.Add(jobsvc.Spec{Type: jobsvc.TypeChat, SessionID: "s1"})
+	if _, ok := deps.Queue.ActiveBySessionID("s1"); !ok {
+		t.Fatalf("応答待ちになるべき: %#v", added)
+	}
+
+	mux := http.NewServeMux()
+	Register(mux, deps)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/session/s1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if job, ok := deps.Queue.ActiveBySessionID("s1"); ok {
+		t.Fatalf("削除した会話の応答待ちが残っている: %#v", job)
+	}
+}
+
+func TestUpdateHistory_自分の発言は空にできない(t *testing.T) {
+	deps, cleanup := testDeps(t)
+	defer cleanup()
+	if err := deps.Sessions.Save(sessiondom.UnifiedSession{
+		SchemaVersion: 1,
+		SessionID:     "s1",
+		Messages:      []sessiondom.Message{{ID: "m1", Role: "user", Content: "hello"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	Register(mux, deps)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/chat/history/update",
+		strings.NewReader(`{"sessionId":"s1","messageId":"m1","content":" \n　"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("update status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	session, err := deps.Sessions.Read("s1")
+	if err != nil || session.Messages[0].Content != "hello" {
+		t.Fatalf("元の発言が残るべき: %#v err=%v", session.Messages, err)
+	}
+}

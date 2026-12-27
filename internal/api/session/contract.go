@@ -10,9 +10,11 @@ const (
 	routeSessionApplySSRP  = "/session/apply-ssrp-settings"
 	routeSessionTitle      = "/session/{sessionId}/title"
 	routeSessionDelete     = "/session/{sessionId}"
+	routeSessionSummary    = "/session/{sessionId}/summary/{summaryId}"
 	routeChatHistory       = "/chat/history/{sessionId}"
 	routeChatHistoryUpdate = "/chat/history/update"
 	pathParamSessionID     = "sessionId"
+	pathParamSummaryID     = "summaryId"
 )
 
 // session API が返すエラー・メッセージの i18n キー。
@@ -25,6 +27,7 @@ const (
 	errKeySessionNotFound       = i18n.KeyErrorSessionNotFound
 	errKeyInvalidUnifiedSession = i18n.KeyErrorInvalidUnifiedSession
 	errKeyMessageNotFound       = i18n.KeyErrorMessageNotFound
+	errKeyAlreadyProcessing     = i18n.KeyErrorAlreadyProcessing
 	msgKeyNewSessionNext        = i18n.KeyMessageNewSessionNext
 	msgKeyResumeSession         = i18n.KeyMessageResumeSession
 )

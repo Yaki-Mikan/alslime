@@ -125,7 +125,7 @@ func handleRemove(deps Deps) http.HandlerFunc {
 			}
 			tempchar.Delete(session.SSRPSettings, req.VirtualPath)
 			session.SSRPSettings["characters"] = removeCharacter(session.SSRPSettings["characters"], req.VirtualPath)
-			for _, key := range []string{"characterDetails", "voiceDesignByCharacter"} {
+			for _, key := range []string{"characterDetails", "voiceDesignByCharacter", "voiceDesignV5ByCharacter"} {
 				if m, ok := session.SSRPSettings[key].(map[string]any); ok {
 					delete(m, req.VirtualPath)
 				}

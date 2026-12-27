@@ -1,9 +1,9 @@
 /**
- * useApiReferenceDisabledNote - 参照画像が使えるモデルかを判定し、使えないときの注記を返す
+ * useApiReferenceNotes - 使用モデルの参照画像の可否を判定し、参照画像の欄に出す注記を返す
  *
  * 判定に使うモデルは、全体の設定で選ばれている使用モデル（生成プリセットには依らない）。
  * refreshKey が変わるたび（使用モデルの切り替え後など）に読み直す。
- * 対応しないモデル（V5 系）のときは、参照画像欄を無効表示するための注記を返す。
+ * 参照画像の登録・編集はモデルに関係なくできる（送るかどうかは生成時にサーバー側が決める）。
  */
 
 import { useEffect, useState } from 'react';
@@ -17,15 +17,27 @@ export interface ApiReferenceSupportOptions {
     refreshKey?: unknown;
 }
 
-export function useApiReferenceDisabledNote(
+export interface ApiReferenceNotes {
+    /** 使用モデルが参照画像に対応しないときの注記 */
+    unsupported?: string;
+    /** 使用モデルが衣装の参照画像を受け付けないときの注記（衣装の参照画像があるときだけ欄に出す） */
+    costumeUnsupported?: string;
+}
+
+interface ReferenceSupport {
+    reference: boolean;
+    costume: boolean;
+}
+
+export function useApiReferenceNotes(
     backendUrl: string,
     service: ApiServiceId,
     active: boolean,
     uiCatalog: I18NCatalog | null,
     options: ApiReferenceSupportOptions = {},
-): string | undefined {
+): ApiReferenceNotes {
     const { REFERENCE_IMAGE } = createComfyUIText(uiCatalog);
-    const [supported, setSupported] = useState<boolean | null>(null);
+    const [support, setSupport] = useState<ReferenceSupport | null>(null);
     const refreshKey = options.refreshKey;
 
     useEffect(() => {
@@ -40,14 +52,16 @@ export function useApiReferenceDisabledNote(
                 if (cancelled) return;
                 const modelId = apiServiceModelOf(config, service);
                 const model = catalog.models.find(m => m.id === modelId);
-                setSupported(model ? model.supportsReference : null);
+                setSupport(model ? { reference: model.supportsReference, costume: model.supportsReferenceCostume } : null);
             } catch (e) {
-                console.error('[useApiReferenceDisabledNote] load failed:', e);
-                if (!cancelled) setSupported(null);
+                console.error('[useApiReferenceNotes] load failed:', e);
+                if (!cancelled) setSupport(null);
             }
         })();
         return () => { cancelled = true; };
     }, [active, backendUrl, service, refreshKey]);
 
-    return supported === false ? REFERENCE_IMAGE.MESSAGES.V45_ONLY : undefined;
+    if (!support) return {};
+    if (!support.reference) return { unsupported: REFERENCE_IMAGE.MESSAGES.UNSUPPORTED };
+    return support.costume ? {} : { costumeUnsupported: REFERENCE_IMAGE.MESSAGES.COSTUME_V5_ONLY };
 }

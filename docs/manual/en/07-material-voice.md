@@ -44,7 +44,7 @@ If you drag and drop an existing latent file (.pt or .pth) onto the frame, it is
 Enter a Voice ID, specify reference audio or a latent file with "Choose file", and select "Register" to register it as a voice.
 
 - Supported formats are wav, flac, mp3, m4a, ogg, opus, aac, and webm. On text-to-speech servers that support direct latent registration, pt and pth can also be specified.
-- The maximum length of reference audio is 120 seconds in total (when the text-to-speech model is v4-Small).
+- The maximum length of reference audio is 120 seconds in total (when the text-to-speech model is v4 Small or v5 Small).
 
 ~~Details of the supported formats and limits, and the differences between types of text-to-speech servers, are explained on the AlSlime website.~~ (currently in preparation)
 

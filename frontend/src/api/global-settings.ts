@@ -9,7 +9,7 @@
 
 import axios from '../lib/axios';
 import type { ClaudeEffort, RegenerateClaudeEffort } from '../constants/claude';
-import type { AntigravityThinking } from '../constants/antigravity';
+import type { AntigravityReadMethod, AntigravityThinking } from '../constants/antigravity';
 import type { MuseEffort } from '../constants/muse';
 
 // グローバル設定の型定義
@@ -30,6 +30,7 @@ export interface GlobalSettings {
     museContributorMode?: boolean;     // Muse Code の Contributor Mode（true = on。無い・false = off。既定 off）
     museResponseMode?: 'file' | 'stdout'; // Muse Code の応答の受け取り方（'file' = ファイル出力。それ以外・無い = 標準出力。既定は標準出力）
     regenerateAntigravityThinking?: AntigravityThinking; // 別モデル再生成でAntigravityへ渡すThinkingレベル（未保持 = Low）
+    antigravityReadMethod?: AntigravityReadMethod; // Antigravityへ設定を渡すときの読み込みツールの方式（無い = read_file）
     antigravityStreamGuardLimit?: number; // Antigravity streamGenerateContent 呼び出し上限
     chatResponseTimeoutMinutes?: number;  // 会話の応答を待つ時間（分）
     [key: string]: any;                // その他の設定

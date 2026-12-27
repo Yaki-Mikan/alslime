@@ -16,6 +16,7 @@ import {
     type ConfigGenResultFile,
 } from '../api/config-gen';
 import type { SpeakerEntry } from '../lib/tempCharacterSpeakers';
+import { GENERATION_RECONNECT_TIMEOUT_MS } from '../constants/generationTimeout';
 
 const POLL_INTERVAL_MS = 2000;
 const POLL_GRACE_MS = 5 * 60 * 1000;
@@ -186,7 +187,7 @@ export function useTempCharacterImport(
             // 409（同じ話者の二重投入）は既存ジョブへ接続する。
             if (info.status === 409 && info.existingJobId) {
                 patch(index, { jobId: info.existingJobId });
-                pollDeadline.current = Date.now() + DEFAULT_TIMEOUT_MS + POLL_GRACE_MS;
+                pollDeadline.current = Date.now() + GENERATION_RECONNECT_TIMEOUT_MS + POLL_GRACE_MS;
                 activeJobRef.current = { jobId: info.existingJobId, index };
                 schedulePoll(info.existingJobId, index);
                 return;
@@ -254,7 +255,7 @@ export function useTempCharacterImport(
             }
             if (!active.active || !active.jobId) return;
             const jobId = active.jobId;
-            const deadline = Date.now() + 60 * 60 * 1000 + POLL_GRACE_MS;
+            const deadline = Date.now() + GENERATION_RECONNECT_TIMEOUT_MS + POLL_GRACE_MS;
             const tick = async () => {
                 // 通常の投入が始まったら監視は不要（そちらのポーリングが拾う）。
                 if (activeJobRef.current || Date.now() > deadline) return;

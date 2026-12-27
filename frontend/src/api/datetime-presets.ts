@@ -195,6 +195,11 @@ export interface SSRPAllPreset {
     characterDetails: Record<string, unknown>;
     /** 会話設定側VoiceDesign（キーはキャラ.mdパス。characterDetails と同じキー規約。要件6.5） */
     voiceDesignByCharacter?: Record<string, { mode: 'append' | 'replace'; text: string }>;
+    /** 会話設定側の声の説明のうち v5 のモデル用（声質と話し方。キーは voiceDesignByCharacter と同じ） */
+    voiceDesignV5ByCharacter?: Record<string, {
+        voice: { mode: 'append' | 'replace'; text: string };
+        style: { mode: 'append' | 'replace'; text: string };
+    }>;
     directiveMode: 'A' | 'B' | 'C';
     parameterSchemaId: string;
     dateTimeSettings?: DTSettings;

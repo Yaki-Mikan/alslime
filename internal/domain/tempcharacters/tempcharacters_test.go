@@ -155,3 +155,26 @@ func TestFindByNameAndDelete(t *testing.T) {
 		t.Fatal("content map must be empty")
 	}
 }
+
+func TestReconcileWith_未登録の一時キャラクターがいるときだけ一覧を取る(t *testing.T) {
+	vp := VirtualPath("tmp_000000000001", "燈")
+	reg := "roleplay/characters/燈/settings/燈.md"
+	loads := 0
+	load := func() map[string]string {
+		loads++
+		return map[string]string{"tmp_000000000001": reg}
+	}
+	if ReconcileWith(nil, load) || ReconcileWith(map[string]any{"characters": []any{reg}}, load) || loads != 0 {
+		t.Fatalf("一時キャラクターがいないのに一覧を取った: %d 回", loads)
+	}
+	ssrp := sampleSSRP(vp)
+	if !ReconcileWith(ssrp, load) || loads != 1 {
+		t.Fatalf("未登録なら照合して書き換える: %d 回", loads)
+	}
+	if tc, ok := Get(ssrp, vp); !ok || tc.RegisteredPath != reg {
+		t.Fatalf("登録先が入っていない: %+v", tc)
+	}
+	if ReconcileWith(ssrp, load) || loads != 1 {
+		t.Fatalf("全員が登録済みなら一覧を取らない: %d 回", loads)
+	}
+}

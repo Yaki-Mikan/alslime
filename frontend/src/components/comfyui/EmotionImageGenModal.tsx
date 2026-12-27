@@ -19,7 +19,7 @@ import { IntegratedDanbooruSearch } from './integrated/IntegratedDanbooruSearch'
 import { IntegratedWorkflowSection } from './integrated/IntegratedWorkflowSection';
 import { IntegratedCharacterSection } from './integrated/IntegratedCharacterSection';
 import { useCharacterImageGenEditor } from './useCharacterImageGenEditor';
-import { EmotionPromptSection } from './EmotionPromptSection';
+import { EmotionPromptSection, type EmotionPromptsStatus } from './EmotionPromptSection';
 import { GeneratedImageGrid, type GeneratedImageResult } from './GeneratedImageGrid';
 import { generateImage, getComfyUIConfig, listComfyUITemplates, listApiServicePresets } from '../../api/comfyui';
 import type { DanbooruTagFormat, ImageBackend, NovelAIPreset, TemplateInfo } from '../../api/comfyui';
@@ -146,9 +146,39 @@ export const EmotionImageGenModal: React.FC<Props> = ({
     const [selectedEmotion, setSelectedEmotion] = useState(initialEmotion);
     const [prompts, setPrompts] = useState<EmotionPrompts>(createEmptyEmotionPrompts());
     const [expressionText, setExpressionText] = useState('');
+    // 保存は表情プロンプト全体を書き換えるため、開いてから読めるまでは一切保存しない
+    const [promptsStatus, setPromptsStatus] = useState<EmotionPromptsStatus>('loading');
+    // 開くたび・閉じるたびに進める番号。前に開いたときの読み込みが後から届いても入れない
+    const openSeqRef = useRef(0);
+    // 開いてからワークフローか生成プリセットを自分で選んだか
+    const pickedRef = useRef(false);
+    const loadPrompts = useCallback(async (seq: number): Promise<boolean> => {
+        setPromptsStatus('loading');
+        try {
+            const loaded = await getEmotionPrompts(backendUrl);
+            if (openSeqRef.current !== seq) return false;
+            setPrompts(loaded);
+            preferredWorkflowRef.current = loaded.workflow || '';
+            preferredPresetRef.current = loaded.apiPreset || '';
+            setPromptsStatus('ready');
+            return true;
+        } catch (error) {
+            console.error('[EmotionImageGenModal] emotion prompts load failed:', error);
+            if (openSeqRef.current === seq) setPromptsStatus('failed');
+            return false;
+        }
+    }, [backendUrl]);
+    const handleReloadPrompts = async () => {
+        if (!(await loadPrompts(openSeqRef.current)) || pickedRef.current) return;
+        // 自分で選んでいなければ、保存してあるワークフローと生成プリセットに合わせる
+        setSelectedTemplate('');
+        setSelectedPreset('');
+        await reloadTemplates();
+    };
 
     // ワークフロー選択を表情画像生成の設定として保存する（会話の画像の既定には書かない）
     const persistWorkflow = useCallback(async (name: string) => {
+        if (promptsStatus !== 'ready') return;
         preferredWorkflowRef.current = name;
         try {
             const saved = await saveEmotionPrompts(backendUrl, { ...prompts, workflow: name });
@@ -156,14 +186,16 @@ export const EmotionImageGenModal: React.FC<Props> = ({
         } catch (error) {
             console.error('[EmotionImageGenModal] workflow save failed:', error);
         }
-    }, [backendUrl, prompts]);
+    }, [backendUrl, prompts, promptsStatus]);
     const handleTemplateChange = useCallback((name: string) => {
+        pickedRef.current = true;
         setSelectedTemplate(name);
         void persistWorkflow(name);
     }, [persistWorkflow]);
 
     // 生成プリセットの選択も表情画像生成の設定として保存する（API サービスのとき）
     const persistPreset = useCallback(async (name: string) => {
+        if (promptsStatus !== 'ready') return;
         preferredPresetRef.current = name;
         try {
             const saved = await saveEmotionPrompts(backendUrl, { ...prompts, apiPreset: name });
@@ -171,8 +203,9 @@ export const EmotionImageGenModal: React.FC<Props> = ({
         } catch (error) {
             console.error('[EmotionImageGenModal] preset save failed:', error);
         }
-    }, [backendUrl, prompts]);
+    }, [backendUrl, prompts, promptsStatus]);
     const handlePresetChange = useCallback((name: string) => {
+        pickedRef.current = true;
         setSelectedPreset(name);
         void persistPreset(name);
     }, [persistPreset]);
@@ -188,7 +221,9 @@ export const EmotionImageGenModal: React.FC<Props> = ({
     const [selectedResultId, setSelectedResultId] = useState<string | null>(null);
     const [isGenerating, setIsGenerating] = useState(false);
     const [progress, setProgress] = useState({ done: 0, total: 0 });
-    const cancelledRef = useRef(false);
+    // 生成を始めるたび、対象（キャラクター・表情）が変わるたび、閉じるたびに進める番号。
+    // 始めたときと違っていれば、その生成の残りは行わず、遅れて届いた結果も入れない
+    const runSeqRef = useRef(0);
 
     // 生成画像はキャラクターか表情が変わったときだけ捨てる（実行のたびには捨てず追記する。閉じたら捨てる）
     const resultsKeyRef = useRef('');
@@ -196,6 +231,7 @@ export const EmotionImageGenModal: React.FC<Props> = ({
         const key = `${selectedDirName} ${selectedEmotion}`;
         if (resultsKeyRef.current === key) return;
         resultsKeyRef.current = key;
+        runSeqRef.current++;
         setResults([]);
         setSelectedResultId(null);
     }, [selectedDirName, selectedEmotion]);
@@ -208,36 +244,37 @@ export const EmotionImageGenModal: React.FC<Props> = ({
 
     // 開くたびに初期値へ戻し、一覧を取得する。閉じたら生成結果を捨てる
     useEffect(() => {
+        const seq = ++openSeqRef.current;
         if (!isOpen) {
             setResults([]);
             setSelectedResultId(null);
             setNotice(null);
-            cancelledRef.current = true;
+            runSeqRef.current++;
             return;
         }
-        cancelledRef.current = false;
+        pickedRef.current = false;
+        setPrompts(createEmptyEmotionPrompts());
+        preferredWorkflowRef.current = '';
+        preferredPresetRef.current = '';
         setSelectedDirName(initialCharacterDirName);
         setSelectedEmotion(initialEmotion);
         setSelectedTemplate('');
         (async () => {
             try {
-                const [tags, catalog, loadedPrompts] = await Promise.all([
-                    getCharacterTags(),
-                    getEmotionCatalog(backendUrl),
-                    getEmotionPrompts(backendUrl).catch(() => createEmptyEmotionPrompts()),
-                ]);
+                const [tags, catalog] = await Promise.all([getCharacterTags(), getEmotionCatalog(backendUrl)]);
+                if (openSeqRef.current !== seq) return;
                 setCharacters(tags.characters);
                 setEmotions(catalog.emotions || []);
-                setPrompts(loadedPrompts);
-                // 表情画像生成として保持しているワークフロー・プリセットを初期選択にするため、一覧の取得はこの後に行う
-                preferredWorkflowRef.current = loadedPrompts.workflow || '';
-                preferredPresetRef.current = loadedPrompts.apiPreset || '';
             } catch (error) {
                 console.error('[EmotionImageGenModal] initial load failed:', error);
             }
-            await reloadTemplates();
         })();
-    }, [isOpen, backendUrl, initialCharacterDirName, initialEmotion, reloadTemplates]);
+        (async () => {
+            // 表情画像生成として保持しているワークフロー・プリセットを初期選択にするため、一覧の取得はこの後に行う
+            await loadPrompts(seq);
+            if (openSeqRef.current === seq) await reloadTemplates();
+        })();
+    }, [isOpen, backendUrl, initialCharacterDirName, initialEmotion, loadPrompts, reloadTemplates]);
 
     // API サービスではワークフローは不要（プリセットが空でも共通プリセットへ落ちる）
     const canRun = (isApi || !!selectedTemplate) && !!selectedDirName && !editor.isDirty && !isGenerating && !isApplying;
@@ -245,13 +282,14 @@ export const EmotionImageGenModal: React.FC<Props> = ({
     const handleRun = useCallback(async () => {
         if (!canRun) return;
         const total = Math.min(MAX_COUNT, Math.max(1, Math.floor(count)));
+        const seq = ++runSeqRef.current;
+        const isStale = () => runSeqRef.current !== seq;
         setIsGenerating(true);
         // 前回の生成画像は残す（キャラ・表情が変わったときだけ捨てる）
         setNotice(null);
         setProgress({ done: 0, total });
         const expression = expressionText.trim();
         for (let i = 0; i < total; i++) {
-            if (cancelledRef.current) break;
             const id = `gen-${++resultSeq}`;
             try {
                 const res = await generateImage(backendUrl, {
@@ -261,7 +299,7 @@ export const EmotionImageGenModal: React.FC<Props> = ({
                     ...(expression ? { directTags: { emotion: expression } } : {}),
                     ...(isApi ? { presetName: selectedPreset, backend: 'api' as ImageBackend } : {}),
                 });
-                if (cancelledRef.current) break;
+                if (isStale()) break;
                 // 生成側からの注意（無料枠超過・日本語・参照画像無視・人数超過など）は文言に解決して結果へ添える。
                 const warnings = (res.warnings ?? []).map(key => resolveMessage(uiCatalog, key, key));
                 setResults(prev => [...prev, res.success && res.imageBase64
@@ -269,10 +307,12 @@ export const EmotionImageGenModal: React.FC<Props> = ({
                     : { id, error: resolveBackendError(uiCatalog, res.error) || t(EMOTION_IMAGE_GEN_I18N_KEYS.failed) }]);
             } catch (error) {
                 console.error('[EmotionImageGenModal] generate failed:', error);
+                if (isStale()) break;
                 setResults(prev => [...prev, { id, error: t(EMOTION_IMAGE_GEN_I18N_KEYS.failed) }]);
             }
             setProgress({ done: i + 1, total });
         }
+        // 途中でやめたときも、送ってあった1枚が終わるここまでは次の生成を始めさせない
         setIsGenerating(false);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [canRun, count, expressionText, backendUrl, selectedTemplate, selectedDirName, isApi, selectedPreset]);
@@ -427,6 +467,8 @@ export const EmotionImageGenModal: React.FC<Props> = ({
                                     selectedEmotion={selectedEmotion}
                                     onEmotionChange={setSelectedEmotion}
                                     prompts={prompts}
+                                    promptsStatus={promptsStatus}
+                                    onReloadPrompts={() => { void handleReloadPrompts(); }}
                                     onPromptsChange={setPrompts}
                                     expressionText={expressionText}
                                     onExpressionTextChange={setExpressionText}
@@ -467,7 +509,9 @@ export const EmotionImageGenModal: React.FC<Props> = ({
                                 onTemplatesReload={reloadTemplates}
                                 uiCatalog={uiCatalog}
                                 title={t(EMOTION_IMAGE_GEN_I18N_KEYS.sectionWorkflow)}
-                                onSaveDefault={() => persistWorkflow(selectedTemplate)}
+                                onSaveDefault={() => promptsStatus === 'ready'
+                                    ? persistWorkflow(selectedTemplate)
+                                    : Promise.reject(new Error('emotion prompts are not loaded'))}
                             />
                         )}
 

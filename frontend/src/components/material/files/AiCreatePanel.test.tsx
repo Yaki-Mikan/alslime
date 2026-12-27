@@ -136,6 +136,14 @@ beforeEach(() => {
     } as never);
 });
 
+it('実行中はジョブに保存されたモデルを経過時間とともに表示する', async () => {
+    const job = vi.mocked(useConfigGenJob).getMockImplementation()!('');
+    vi.mocked(useConfigGenJob).mockReturnValue({ ...job, state: { ...job.state, running: true, model: '実行中の調査モデル', thinkingLevel: 'xhigh' } });
+    render(panel(JA));
+    await waitFor(() => expect(screen.getByText(/実行中の調査モデル/)).toBeInTheDocument());
+    expect(screen.getByText(/思考レベル.*xhigh/)).toBeInTheDocument();
+});
+
 describe('AI で作る：UI の言語を切り替えたときの読み直し', () => {
     it('日本語で初めて出すと日本語側の一覧と保存された既定名を選ぶ', async () => {
         render(panel(JA));

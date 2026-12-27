@@ -31,7 +31,9 @@ const DEFAULT_TIMEOUT_MS = 20 * 60 * 1000;
 const LAST_JOB_STORAGE_KEY = 'alslime.configGen.lastJobId';
 
 export interface ConfigGenJobState {
+    thinkingLevel: string;
     jobId: string | null;
+    model: string | null;
     running: boolean;
     progress: ConfigGenProgressEntry[];
     elapsedSeconds: number;
@@ -42,7 +44,9 @@ export interface ConfigGenJobState {
 }
 
 const INITIAL_STATE: ConfigGenJobState = {
+    thinkingLevel: '',
     jobId: null,
+    model: null,
     running: false,
     progress: [],
     elapsedSeconds: 0,
@@ -99,6 +103,8 @@ export const useConfigGenJob = (backendUrl: string) => {
             const terminal = status.status === 'completed' || status.status === 'error' || status.status === 'canceled';
             setState(prev => ({
                 ...prev,
+                model: status.model || prev.model,
+                thinkingLevel: status.thinkingLevel ?? prev.thinkingLevel,
                 progress: fresh.length > 0 ? [...prev.progress, ...fresh] : prev.progress,
                 elapsedSeconds: status.elapsedSeconds,
                 running: !terminal,
@@ -126,14 +132,14 @@ export const useConfigGenJob = (backendUrl: string) => {
     }, [backendUrl, finish]);
 
     // ジョブへの接続共通処理（新規実行・再接続の両方から使う）。
-    const connect = useCallback((jobId: string, timeoutMinutes: number | undefined, baseElapsed: number) => {
+    const connect = useCallback((jobId: string, timeoutMinutes: number | undefined, baseElapsed: number, model?: string, thinkingLevel = '') => {
         clearTimers();
         lastSeq.current = 0;
         activeJobId.current = jobId;
         const timeoutMs = timeoutMinutes && timeoutMinutes > 0 ? timeoutMinutes * 60 * 1000 : DEFAULT_TIMEOUT_MS;
         pollDeadline.current = Date.now() + timeoutMs + POLL_GRACE_MS - baseElapsed * 1000;
         rememberLastConfigGenJob(jobId);
-        setState({ ...INITIAL_STATE, jobId, running: true, elapsedSeconds: baseElapsed });
+        setState({ ...INITIAL_STATE, jobId, model: model || null, thinkingLevel, running: true, elapsedSeconds: baseElapsed });
         tickTimer.current = setInterval(() => {
             setState(prev => (prev.running ? { ...prev, elapsedSeconds: prev.elapsedSeconds + 1 } : prev));
         }, 1000);
@@ -148,8 +154,8 @@ export const useConfigGenJob = (backendUrl: string) => {
         onCompleteRef.current = onComplete;
         onFinishedRef.current = onFinished ?? null;
         try {
-            const { jobId } = await submitConfigGen(backendUrl, req);
-            connect(jobId, req.timeoutMinutes, 0);
+            const { jobId, thinkingLevel } = await submitConfigGen(backendUrl, req);
+            connect(jobId, req.timeoutMinutes, 0, req.model, thinkingLevel ?? (req.antigravityThinking || req.claudeEffort || req.museEffort));
             return { ok: true };
         } catch (error: any) {
             const key = error?.response?.data?.messageKey || error?.response?.data?.error || 'configGen.toast.submitFailed';
@@ -180,7 +186,7 @@ export const useConfigGenJob = (backendUrl: string) => {
             onCompleteRef.current = onComplete;
             onFinishedRef.current = onFinished ?? null;
             // 再接続時のポーリング上限は最大値（60分＋猶予）で張り直す（元のタイムアウト設定は不明のため安全側）。
-            connect(active.jobId, 60, active.elapsedSeconds ?? 0);
+            connect(active.jobId, 60, active.elapsedSeconds ?? 0, active.model, active.thinkingLevel);
             return true;
         } catch {
             return false;

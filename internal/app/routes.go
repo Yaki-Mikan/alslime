@@ -59,6 +59,7 @@ import (
 	usermodelssvc "alslime/internal/domain/usermodels"
 	i18nsvc "alslime/internal/i18n"
 	jobsqueue "alslime/internal/jobs"
+	"alslime/internal/logging"
 	"alslime/internal/module"
 	"alslime/internal/process"
 	apiprovidersstore "alslime/internal/storage/apiproviders"
@@ -206,7 +207,7 @@ func registerAPIRoutes(mux *http.ServeMux, cfg *config.Config, resolver *paths.R
 	registeredTempCharacters := tempcharactersapi.RegisteredTempCharacters(charStore)
 	// 会話設定プリセット（SSRP_All）は開いたときに一時キャラクターを照合し、登録済みなら書き換えて保存する。
 	ssrpAllPresetSvc := newPresetSvc(locations.PresetSSRPAll, presetssvc.MetaTimestamps).WithAfterGet(func(_ string, data map[string]any) bool {
-		return tempcharacters.Reconcile(data, registeredTempCharacters())
+		return tempcharacters.ReconcileWith(data, registeredTempCharacters)
 	})
 	presetsapi.Register(mux,
 		presetsapi.RouteSet{
@@ -347,6 +348,7 @@ func registerAPIRoutes(mux *http.ServeMux, cfg *config.Config, resolver *paths.R
 		RecordMuseUsage:       museUsageStore.Record,
 		MuseContributorMode:   globalSvc.MuseContributorMode,
 		MuseResponseViaFile:   globalSvc.MuseResponseViaFile,
+		AntigravityReadMethod: globalSvc.AntigravityReadMethod,
 		MuseModelEfforts:      models.MuseEffortsFor,
 		ExtraAliases:          geminiExtraAliases(userModelsSvc),
 		NewID:                 newJobID,
@@ -534,6 +536,21 @@ func registerAPIRoutes(mux *http.ServeMux, cfg *config.Config, resolver *paths.R
 		}
 		return comfyuigate.ReadSplitImageJob(path)
 	}
+	// 受付で、チャットバブルに今の生成方式用の AI 分析結果が保持されているかを見る（サイドカー
+	// モードの受付用。分離判定と同じく設定ファイルと保持ファイルを直接読む）。読めなければ保持無し。
+	imageAnalysisReader := imageanalysis.NewReader(resolver)
+	storedAnalysisBackend := func(sessionID, messageID, turnID string, turnIndex *int) (string, bool) {
+		path, err := resolver.ResolveLexical(config.ComfyUIConfigFile)
+		if err != nil {
+			return "", false
+		}
+		backend := comfyuigate.ReadImageBackend(path)
+		ok, err := imageAnalysisReader.Has(sessionID, messageID, turnID, turnIndex, comfyuigate.ReadImageAnalysisSide(path))
+		if err != nil || !ok {
+			return "", false
+		}
+		return backend, true
+	}
 	// 設定ファイル自動作成（config-generate）: 進捗シンクは Queue 生成後に確定する
 	// クロージャで渡す（実行時には jobQueue が必ず組み立て済み）。
 	var jobQueue *jobsqueue.Queue
@@ -550,11 +567,14 @@ func registerAPIRoutes(mux *http.ServeMux, cfg *config.Config, resolver *paths.R
 			jobQueue.AppendProgress(jobID, entry)
 		},
 	}
+	// 画像生成の受付ジョブは、保持済みの AI 分析結果を使う前提で生成の枠に積んだものが
+	// 保持を見つけられなければ、分析 AI の枠で積み直す。
 	jobRunner := jobsqueue.CompositeRunner{
 		jobsqueue.TypeChat:             chatRunner,
 		jobsqueue.TypeRegenerate:       chatRunner,
-		jobsqueue.TypeImageGen:         imageRunner,
-		jobsqueue.TypeImageAnalyze:     imageAnalyzeRunner,
+		jobsqueue.TypeSummarize:        chatRunner,
+		jobsqueue.TypeImageGen:         comfyuigate.StoredAnalysisRetryRunner{Inner: imageRunner, TagJudgeKind: core.Comfy().TagJudgeKind},
+		jobsqueue.TypeImageAnalyze:     comfyuigate.StoredAnalysisRetryRunner{Inner: imageAnalyzeRunner, TagJudgeKind: core.Comfy().TagJudgeKind},
 		jobsqueue.TypeImageRender:      imageRenderRunner,
 		jobsqueue.TypeConfigGen:        configGenRunner,
 		jobsqueue.TypeTTS:              ttsRunner,
@@ -675,11 +695,12 @@ func registerAPIRoutes(mux *http.ServeMux, cfg *config.Config, resolver *paths.R
 	// プロキシを登録し、本体再起動なしで有効化する。
 	registerComfyProxy := func() {
 		comfyuigate.RegisterProxy(mux, comfyuigate.Deps{
-			Gate:         core.Features(),
-			Queue:        jobQueue,
-			TagJudgeKind:  core.Comfy().TagJudgeKind,
-			SplitImageJob: splitImageJob,
-			Module:       moduleMgr,
+			Gate:                  core.Features(),
+			Queue:                 jobQueue,
+			TagJudgeKind:          core.Comfy().TagJudgeKind,
+			SplitImageJob:         splitImageJob,
+			StoredAnalysisBackend: storedAnalysisBackend,
+			Module:                moduleMgr,
 		})
 	}
 	switch {
@@ -737,6 +758,12 @@ func registerAPIRoutes(mux *http.ServeMux, cfg *config.Config, resolver *paths.R
 		moduleRunCtx = ctx
 		go jobQueue.RunCleanup(ctx)
 		go housekeeper.Run(ctx)
+		// 会話一覧の控えを起動直後に用意し、最初に履歴を開いたときの待ち時間を無くす。
+		go func() {
+			if _, err := sessionSvc.List(); err != nil {
+				logging.Warn("会話一覧の控えの準備に失敗: %v", err)
+			}
+		}()
 		// import_inbox の起動時取り込み（設計 §5）。起動時に1回だけ実行し、
 		// 常駐監視はしない。結果は InboxState 経由で /api/settings-pack/inbox が返す。
 		go settingspackapi.RunInbox(packInbox, packManager, core.Features())

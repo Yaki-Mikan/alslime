@@ -7,6 +7,9 @@ import {
     type ComfyUIConfig,
     type NovelAICatalog,
 } from '../../../api/comfyui';
+import { IMAGE_MODEL_CHANGED_EVENT } from '../../../lib/imageModelEvents';
+import { AppDialogHost } from '../../AppDialogHost';
+import { COMMON_I18N_KEYS, COMMON_TEXT_FALLBACK_JA } from '../../../constants/i18n';
 import { NOVELAI } from '../constants';
 import { ApiServiceModelSelect } from './ApiServiceModelSelect';
 
@@ -85,5 +88,60 @@ describe('ApiServiceModelSelect の保存', () => {
         expect(modelSelect().value).toBe(V5);
         expect(onModelChange).not.toHaveBeenCalledWith(V45);
         expect(onSavingChange).toHaveBeenLastCalledWith(false);
+    });
+});
+
+describe('ApiServiceModelSelect の長さの上限の確認', () => {
+    const LITE = 'nai-diffusion-5-full-medium';
+    const CURATED = 'nai-diffusion-5-curated';
+    const limited = {
+        models: [
+            { id: V5, label: 'V5 Full', generation: 'v5', promptTokenLimit: 1471, supportsJapanese: true, supportsReference: true },
+            { id: LITE, label: 'V5 Full Lite', generation: 'v5', promptTokenLimit: 1471, supportsJapanese: true, supportsReference: true },
+            { id: CURATED, label: 'V5 Curated', generation: 'v5', promptTokenLimit: 703, supportsJapanese: true, supportsReference: true },
+            { id: V45, label: 'V4.5 Full', generation: 'v45', promptTokenLimit: 512, supportsJapanese: false, supportsReference: true },
+        ],
+    } as unknown as NovelAICatalog;
+    const yes = COMMON_TEXT_FALLBACK_JA[COMMON_I18N_KEYS.yes];
+    const no = COMMON_TEXT_FALLBACK_JA[COMMON_I18N_KEYS.no];
+
+    const renderWith = async (model: string) => {
+        vi.clearAllMocks();
+        vi.mocked(getApiServiceCatalog).mockResolvedValue(limited);
+        vi.mocked(getComfyUIConfig).mockResolvedValue(configWithModel(model));
+        vi.mocked(setApiServiceModel).mockImplementation(async (_url, next) => next);
+        render(<><ApiServiceModelSelect backendUrl="http://backend" service="novelai" active /><AppDialogHost /></>);
+        await waitFor(() => expect(modelSelect().value).toBe(model));
+    };
+
+    it('同じ世代で上限が減るときは確認を出し、「いいえ」なら保存しない', async () => {
+        await renderWith(V5);
+        fireEvent.change(modelSelect(), { target: { value: CURATED } });
+        expect(await screen.findByText(/約1471トークンから約703トークン/)).toBeTruthy();
+        expect(screen.getByText(/前の分析結果もそのまま使う/)).toBeTruthy();
+        fireEvent.click(screen.getByText(no));
+        await waitFor(() => expect(screen.queryByText(/約703トークン/)).toBeNull());
+        expect(setApiServiceModel).not.toHaveBeenCalled();
+        expect(modelSelect().value).toBe(V5);
+    });
+
+    it('世代が変わるときは分析結果の注意を出さず、「はい」で保存して通知する', async () => {
+        const changed = vi.fn();
+        window.addEventListener(IMAGE_MODEL_CHANGED_EVENT, changed);
+        await renderWith(CURATED);
+        fireEvent.change(modelSelect(), { target: { value: V45 } });
+        await screen.findByText(/約703トークンから約512トークン/);
+        expect(screen.queryByText(/前の分析結果もそのまま使う/)).toBeNull();
+        fireEvent.click(screen.getByText(yes));
+        await waitFor(() => expect(modelSelect().value).toBe(V45));
+        expect(changed).toHaveBeenCalledTimes(1);
+        window.removeEventListener(IMAGE_MODEL_CHANGED_EVENT, changed);
+    });
+
+    it.each([[V5, LITE], [V45, V5], [CURATED, V5]])('上限が減らない切り替え（%s → %s）は確認せず保存する', async (from, to) => {
+        await renderWith(from);
+        fireEvent.change(modelSelect(), { target: { value: to } });
+        await waitFor(() => expect(modelSelect().value).toBe(to));
+        expect(setApiServiceModel).toHaveBeenCalledTimes(1);
     });
 });

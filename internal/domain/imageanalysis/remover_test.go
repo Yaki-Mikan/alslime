@@ -43,3 +43,25 @@ func TestRemover_DeleteSession(t *testing.T) {
 		t.Fatalf("不正なセッションIDを受け付けた")
 	}
 }
+
+func TestRemover_DeleteSession_呼び方のファイルも消す(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, filepath.FromSlash(config.ImageCastDir))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"session-1.json", "session-2.json"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(`{}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := New(paths.NewResolver(root)).DeleteSession("session-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "session-1.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("呼び方のファイルが残っている: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "session-2.json")); err != nil {
+		t.Fatalf("別セッションの呼び方まで消えた: %v", err)
+	}
+}

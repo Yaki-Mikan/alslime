@@ -2,7 +2,7 @@ package tempcharacters
 
 // pathKeyedSettings は会話設定の中で「キャラクターのパスをキーにする」設定のキー一覧。
 // キャラ設定登録で仮想パスを実パスへ付け替えるときに、同じ付け替えを行う。
-var pathKeyedSettings = []string{"characterDetails", "voiceDesignByCharacter"}
+var pathKeyedSettings = []string{"characterDetails", "voiceDesignByCharacter", "voiceDesignV5ByCharacter"}
 
 // RewriteForRegistered は一時キャラクターがキャラ設定登録された後の会話設定の書き換えを行う。
 //   - characters 配列の仮想パスを実パスへ置き換える（実パスが既にあれば仮想パスを取り除く）

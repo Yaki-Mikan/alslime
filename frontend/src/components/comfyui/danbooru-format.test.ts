@@ -78,6 +78,11 @@ describe('API サービス用出力', () => {
         expect(formatForApiService('saber_\\(fate\\), fate/stay_night')).toBe('saber (fate), fate/stay night');
         expect(formatForApiService('hatsune_miku,  vocaloid ,')).toBe('hatsune miku, vocaloid');
     });
+
+    it('括弧の前後の円記号を外す', () => {
+        expect(formatForApiService('vira \u00a5(granblue fantasy\u00a5)')).toBe('vira (granblue fantasy)');
+        expect(formatForApiService('vira_\uffe5(granblue_fantasy\uffe5)')).toBe('vira (granblue fantasy)');
+    });
 });
 
 describe('キーと補足の形のエラー文言', () => {

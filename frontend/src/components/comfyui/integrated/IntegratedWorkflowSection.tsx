@@ -19,6 +19,7 @@ import {
 } from '../../../api/comfyui';
 import type { TemplateInfo } from '../../../api/comfyui';
 import { createComfyUIText, formatComfyText } from '../i18n';
+import { showConfirm } from '../../AppDialogHost';
 import type { I18NCatalog } from '../../../api/i18n';
 import { CollapsibleSection } from '../../settings/CollapsibleSection';
 import { useIsWideScreen } from '../../../hooks/useIsWideScreen';
@@ -97,7 +98,7 @@ export const IntegratedWorkflowSection: React.FC<Props> = ({
     // 選択中ワークフローを削除
     const handleDelete = useCallback(async () => {
         if (!selectedTemplate) return;
-        if (!confirm(formatComfyText(COMMON.MESSAGES.DELETE_TEMPLATE_CONFIRM, { name: selectedTemplate }))) return;
+        if (!(await showConfirm(formatComfyText(COMMON.MESSAGES.DELETE_TEMPLATE_CONFIRM, { name: selectedTemplate })))) return;
         try {
             await deleteComfyUITemplate(backendUrl, selectedTemplate);
             await onTemplatesReload();

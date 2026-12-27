@@ -4,7 +4,7 @@ import * as api from '../../api/tts';
 import type { TTSAudioIndex, TTSConfig, TTSReadResponse, TTSStatusResponse } from '../../api/tts';
 import { fetchJobs } from '../../api/jobs';
 import type { JobsResponse } from '../../api/jobs';
-import { useTTSReading } from './useTTSReading';
+import { ttsFailureNotice, useTTSReading } from './useTTSReading';
 import type { TTSPlaylistEntry } from './useTTSReading';
 
 vi.mock('../../api/tts', async importOriginal => ({
@@ -504,3 +504,15 @@ describe('TTS通し再生の生成待ちと予約引き継ぎ', () => {
         expect(TestAudio.played).toEqual([]);
     });
 });
+
+describe('ttsFailureNotice', () => {
+    it('モデルの世代が切り替わっていた失敗は、読み上げ直しの案内にする', () => {
+        expect(ttsFailureNotice('error.ttsModelGenerationChanged')).toEqual({ reason: 'modelGenerationChanged' });
+    });
+
+    it('それ以外の失敗は、理由を添えた汎用の案内にする', () => {
+        expect(ttsFailureNotice('irodori-tts: HTTP 500')).toEqual({ reason: 'generationFailed', detail: 'irodori-tts: HTTP 500' });
+        expect(ttsFailureNotice(undefined)).toEqual({ reason: 'generationFailed', detail: undefined });
+    });
+});
+

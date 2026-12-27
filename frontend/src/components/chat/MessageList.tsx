@@ -10,6 +10,7 @@
 
 import React, { useRef, useEffect, useState, useCallback } from 'react';
 import { useDeferredAlign } from './useDeferredAlign';
+import { resolveAttachmentTurn } from './attachmentTurn';
 import type { Settings as SettingsType } from '../../types/Settings';
 import { parseMultiCharacterResponse } from '../../lib/multiCharacterParser';
 import { splitLinesIntoSegments, type TurnSegment } from '../../lib/imageMarkdownLine';
@@ -36,10 +37,11 @@ import { useTTSReading, ttsHasFinalAudio, ttsFinalAudioDuration, ttsTurnActiveKe
 import { ConfirmDialog } from '../ConfirmDialog';
 import type { TTSPlaylistEntry } from './useTTSReading';
 import { getTTSConfig } from '../../api/tts';
-import type { TTSAudioIndex } from '../../api/tts';
+import type { TTSAudioIndex, TTSPresetVoiceDesignV5 } from '../../api/tts';
+import { stripTTSTags } from './ttsMarkup';
 import type { TTSNotice } from './useTTSReading';
 import axiosLib from '../../lib/axios';
-import { generateFromChat, getAllImageAttachments, resolveAuthedImageUrl, deleteImageAttachment, getComfyUIConfig, testComfyUIConnection, getApiServiceBalance, getImageAnalysisStatus, deleteImageAnalysis, imageAnalysisTurnKey } from '../../api/comfyui';
+import { generateFromChat, getAllImageAttachments, getImageUrl, releaseSessionImages, resolveAuthedImageUrl, deleteImageAttachment, getComfyUIConfig, testComfyUIConnection, getApiServiceBalance, getImageAnalysisStatus, deleteImageAnalysis, imageAnalysisTurnKey } from '../../api/comfyui';
 import type { ApiServiceId, ImageAnalysisStatus, ImageBackend } from '../../api/comfyui';
 import type { ImageAttachment } from '../../api/comfyui';
 import { SoundEffectsSummary } from '../comfyui/apiservice/SoundEffectsSummary';
@@ -71,6 +73,7 @@ import {
 } from './characterIconUrls';
 import { authFetch } from '../../lib/authFetch';
 import { CHARACTER_IMAGES_UPDATED_EVENT } from '../../lib/characterImageEvents';
+import { IMAGE_MODEL_CHANGED_EVENT } from '../../lib/imageModelEvents';
 
 interface MessageListProps {
     messages: Message[];
@@ -101,11 +104,17 @@ interface MessageListProps {
     selectedModel: string;
     selectedModelProvider: ModelProvider;
     isLoading: boolean;
+    /** 開いている会話の応答を作り直している最中か */
+    isRegenerating?: boolean;
     backendUrl?: string;
     sessionId?: string;
     /** セッションで選択中のキャラクター設定ファイルパス。画像の物理保存先解決に使う。 */
     characterPaths?: string[];
     onActiveBackgroundChange?: (url: string | null) => void;
+    /** 要約した位置の目印。index は要約に含めた最後の発言の位置 */
+    summaryMarker?: { index: number; label: string; editNote: string; onOpen: () => void } | null;
+    /** 会話の要約中。作り直しの操作を隠す */
+    isSummarizing?: boolean;
     uiCatalog?: I18NCatalog | null;
     // backend の tier gate（機能フラグ）。Chat が一度だけ取得して配布する
     //（再マウントのたびの /api/system/health 取得をやめる。04調査 中#4）。
@@ -123,8 +132,12 @@ interface MessageListProps {
     ttsEnabled?: boolean;
     // 読み上げ開始時に同梱する会話設定側VoiceDesign（キーはキャラクター名。Chat が現セッション設定から供給）。
     getTTSPresetVoiceDesign?: () => Record<string, { mode: 'append' | 'replace'; text: string }> | undefined;
+    // 同じく同梱する、v5 のモデル用の会話設定側の声の説明（キーはキャラクター名）。
+    getTTSPresetVoiceDesignV5?: () => Record<string, TTSPresetVoiceDesignV5> | undefined;
     // 文体指示の対応絵文字一覧（Chat が起動時に取得して配布）。表示から常時除去する。
     ttsEmojiList?: string[];
+    // v5 のモデル用の範囲を囲むタグの名前の一覧（同じく Chat が配布）。表示から常時除去する。
+    ttsTagList?: string[];
     // 自動画像生成の対象外キャラクター名（TURN の character 名）。Chat が現セッション設定から供給。
     getAutoImageExcludedCharacters?: () => ReadonlySet<string>;
 }
@@ -134,6 +147,7 @@ interface MessageListProps {
  * /api/comfyui/images/* は公開ビルドで Bearer 認証必須のため、<img src> の
  * ブラウザ直接GET（Authorizationヘッダなし）では 401 になり表示できない。
  * axios（認証インターセプタ）で blob を取得し objectURL で表示する。
+ * lazy を付けると、会話の表示範囲に近づくまで取得しない（取得した後は離れても残す）。
  */
 const AuthImg: React.FC<{
     backendUrl: string;
@@ -142,17 +156,32 @@ const AuthImg: React.FC<{
     alt: string;
     className?: string;
     onClick?: (e: React.MouseEvent<HTMLImageElement>) => void;
-}> = ({ backendUrl, sessionId, filename, alt, className, onClick }) => {
+    lazy?: boolean;
+}> = ({ backendUrl, sessionId, filename, alt, className, onClick, lazy = false }) => {
     const [src, setSrc] = useState<string | null>(null);
+    const [isNear, setIsNear] = useState(!lazy || typeof IntersectionObserver === 'undefined');
+    const placeholderRef = useRef<HTMLDivElement>(null);
     useEffect(() => {
+        const placeholder = placeholderRef.current;
+        if (isNear || !placeholder) return;
+        // 上下それぞれ、表示範囲 1 つ分まで近づいたら取得する
+        const observer = new IntersectionObserver(
+            entries => { if (entries.some(entry => entry.isIntersecting)) setIsNear(true); },
+            { root: placeholder.closest(`[${MESSAGE_SCROLL_ATTRIBUTE}]`), rootMargin: '100% 0px' }
+        );
+        observer.observe(placeholder);
+        return () => observer.disconnect();
+    }, [isNear]);
+    useEffect(() => {
+        if (!isNear) return;
         let canceled = false;
         resolveAuthedImageUrl(backendUrl, sessionId, filename)
             .then(url => { if (!canceled) setSrc(url); })
             .catch(() => { /* 取得失敗時はプレースホルダのまま */ });
         return () => { canceled = true; };
-    }, [backendUrl, sessionId, filename]);
+    }, [backendUrl, sessionId, filename, isNear]);
     if (!src) {
-        return <div className={`${className || ''} bg-surface animate-pulse`} role="img" aria-label={alt} />;
+        return <div ref={placeholderRef} className={`${className || ''} bg-surface animate-pulse`} role="img" aria-label={alt} />;
     }
     return <img src={src} alt={alt} className={className} onClick={onClick} />;
 };
@@ -335,6 +364,48 @@ function useStableCallback<T extends (...args: any[]) => any>(fn: T): T {
     return useCallback(((...args: any[]) => ref.current(...args)) as T, []);
 }
 
+// 会話のスクロールする入れ物に付ける印（中の画像が、近づいたかどうかを測る基準に使う）
+const MESSAGE_SCROLL_ATTRIBUTE = 'data-message-scroll';
+
+// 一覧が渡されないときの既定値。毎回新しい配列を作ると、中身が同じでも吹き出しを描き直してしまう
+const NO_ITEMS: string[] = [];
+
+// 背景画像の判定に使う、バブルの並びと、どのバブルにどの画像が付くかの控え
+interface BackgroundLayout {
+    /** DOM順の全バブル要素（遡りは画面外のバブルも対象にするため全量を持つ） */
+    turnEls: HTMLElement[];
+    indexesByTurnKey: Map<string, number[]>;
+    attachmentsByTurnKey: Map<string, ImageAttachment[]>;
+}
+
+function buildBackgroundLayout(container: HTMLElement, imageAttachments: Record<string, ImageAttachment[]>, messages: Message[]): BackgroundLayout {
+    const turnEls = Array.from(container.querySelectorAll<HTMLElement>('[data-turn-key]'));
+    const indexesByTurnKey = new Map<string, number[]>();
+    const turnElsByMsg = new Map<string, HTMLElement[]>();
+    turnEls.forEach((el, i) => {
+        const { turnKey, msgId } = el.dataset;
+        if (turnKey) indexesByTurnKey.set(turnKey, [...(indexesByTurnKey.get(turnKey) ?? []), i]);
+        if (msgId) turnElsByMsg.set(msgId, [...(turnElsByMsg.get(msgId) ?? []), el]);
+    });
+    // 添付をバブルへ解決（縮小表示側と同じ判定を使う）
+    const attachmentsByTurnKey = new Map<string, ImageAttachment[]>();
+    for (const [msgId, atts] of Object.entries(imageAttachments)) {
+        const els = turnElsByMsg.get(msgId);
+        if (!els || els.length === 0) continue;
+        const turns = els.map(el => ({ turnId: el.dataset.turnId, index: Number(el.dataset.turnIndex) }));
+        const timestamp = messages.find(m => m.id === msgId)?.timestamp;
+        for (const att of atts) {
+            const resolved = resolveAttachmentTurn(att, turns, timestamp);
+            if (resolved === null) continue;
+            const target = resolved === 'last' ? els[els.length - 1] : els[turns.findIndex(turn => turn.index === resolved)];
+            const key = target.dataset.turnKey;
+            if (!key) continue;
+            attachmentsByTurnKey.set(key, [...(attachmentsByTurnKey.get(key) ?? []), att]);
+        }
+    }
+    return { turnEls, indexesByTurnKey, attachmentsByTurnKey };
+}
+
 interface EditingState {
     messageId: string;
     turnIndex: number;
@@ -380,10 +451,16 @@ interface MessageItemProps {
     editingState: EditingState | null;
     attachments: ImageAttachment[] | undefined;
     /** 進行中のTURNキー（`${msgId}::${turnId ?? turnIndex}`）→ 段階。進行中でないTURNは含まれない */
-    generating: Record<string, ImageJobStage>;
+    /** この発言の画像生成の段階（バブルのキーごと）。無ければ undefined */
+    generating: Record<string, ImageJobStage> | undefined;
     /** ComfyUI 画像生成機能が有効か */
     canUseComfyUI: boolean;
     isLoading: boolean;
+    /** 作り直している最中の応答か。無くなる文章なので、画像生成と読み上げを新しく予約できない */
+    isRemaking: boolean;
+    isSummarizing: boolean;
+    /** 要約済みの発言を書き直すときの注意書き。要約済みでなければ undefined */
+    editNote?: string;
     backendUrl: string;
     sessionId?: string;
     characterImageDirectoryMap: ReadonlyMap<string, string>;
@@ -419,6 +496,8 @@ interface MessageItemProps {
     ttsEnabled: boolean;
     /** 文体指示の対応絵文字一覧（表示からの常時除去用） */
     ttsEmojiList: string[];
+    /** v5 のモデル用の範囲を囲むタグの名前の一覧（表示からの常時除去用） */
+    ttsTagList: string[];
     ttsIndex: TTSAudioIndex | null;
     /** 実行中（生成中）の読み上げ対象キー集合（turn:.../msg:...）。応答ごとに並行しうる */
     ttsActiveKeys: ReadonlySet<string>;
@@ -460,6 +539,9 @@ const MessageItem = React.memo<MessageItemProps>(({
     generating,
     canUseComfyUI,
     isLoading,
+    isRemaking,
+    isSummarizing,
+    editNote,
     backendUrl,
     sessionId,
     characterImageDirectoryMap,
@@ -486,6 +568,7 @@ const MessageItem = React.memo<MessageItemProps>(({
     uiCatalog,
     ttsEnabled,
     ttsEmojiList,
+    ttsTagList,
     ttsIndex,
     ttsActiveKeys,
     ttsCancellingKeys,
@@ -559,7 +642,7 @@ const MessageItem = React.memo<MessageItemProps>(({
             // 対応絵文字（文体指示）は表示行の生成時にだけ除去する。
             // turn.content 自体は無加工に保つ（編集開始の初期値に使うため、
             // ここで除去すると編集保存で本文から絵文字が消えてしまう）。
-            let lines = stripTTSEmojis(turn.content, ttsEmojiList).split(/\r?\n/);
+            let lines = stripTTSTags(stripTTSEmojis(turn.content, ttsEmojiList), ttsTagList).split(/\r?\n/);
             if (settings.collapseEmptyLines) {
                 lines = lines.reduce((acc: string[], line) => {
                     const isEmptyLine = line.trim() === '';
@@ -574,7 +657,7 @@ const MessageItem = React.memo<MessageItemProps>(({
             // 画像行が無ければ文章セグメント 1 つになり、表示は従来と同じ。
             return { turn, lines, segments: splitLinesIntoSegments(lines) };
         });
-    }, [msg.role, text, settings.collapseEmptyLines, ttsEmojiList]);
+    }, [msg.role, text, settings.collapseEmptyLines, ttsEmojiList, ttsTagList]);
 
     // 読み込みに失敗した本文画像の URL。失敗した画像は表示対象から外す（枠も alt も出さない）。
     const [failedImageUrls, setFailedImageUrls] = useState<ReadonlySet<string>>(() => new Set());
@@ -587,28 +670,22 @@ const MessageItem = React.memo<MessageItemProps>(({
         });
     }, []);
 
-    // 添付画像を表示先TURNへ解決する（turnId優先→turnIndex→未照合は末尾表示）。
+    // 添付画像を表示先TURNへ解決する（未照合は末尾表示。前の応答の画像は出さない）。
     const { attachmentsByTurn, unresolvedAttachments } = React.useMemo(() => {
         const byTurn = new Map<number, ImageAttachment[]>();
         const unresolved: ImageAttachment[] = [];
+        const turns = (processedTurns ?? []).map(pt => pt.turn);
         for (const att of attachments ?? []) {
-            let resolved: number | null = null;
-            if (att.turnId && processedTurns) {
-                const hit = processedTurns.find(pt => pt.turn.turnId === att.turnId);
-                if (hit) resolved = hit.turn.index;
-            }
-            if (resolved === null && typeof att.turnIndex === 'number' && processedTurns) {
-                const hit = processedTurns.find(pt => pt.turn.index === att.turnIndex);
-                if (hit) resolved = hit.turn.index;
-            }
-            if (resolved === null) {
+            const resolved = resolveAttachmentTurn(att, turns, msg.timestamp);
+            if (resolved === null) continue;
+            if (resolved === 'last') {
                 unresolved.push(att);
             } else {
                 byTurn.set(resolved, [...(byTurn.get(resolved) ?? []), att]);
             }
         }
         return { attachmentsByTurn: byTurn, unresolvedAttachments: unresolved };
-    }, [attachments, processedTurns]);
+    }, [attachments, processedTurns, msg.timestamp]);
 
     // TURNへ照合できなかった添付は末尾TURN扱い（背景の手動選択キーも末尾TURNへ揃える）
     const lastTurnKey = React.useMemo(() => {
@@ -682,6 +759,7 @@ const MessageItem = React.memo<MessageItemProps>(({
                                                 rows={Math.max(3, editingState.content.split('\n').length)}
                                                 autoFocus
                                             />
+                                            {editNote && <p className="mt-2 text-xs text-fg-muted">{editNote}</p>}
                                             <div className="flex justify-end gap-2 mt-2">
                                                 <button
                                                     onClick={onEditCancel}
@@ -716,7 +794,7 @@ const MessageItem = React.memo<MessageItemProps>(({
                                 ) : null;
 
                                 // このバブルが進行中かどうかと、その段階（スピナー・段階文言の表示用）
-                                const turnStage = generating[`${msg.id}::${turn.turnId ?? turn.index}`];
+                                const turnStage = generating?.[`${msg.id}::${turn.turnId ?? turn.index}`];
                                 const isTurnGenerating = turnStage !== undefined;
                                 const hasTurnAnalysis = analysisTurnKeys?.includes(imageAnalysisTurnKey(turn.turnId, turn.index)) ?? false;
                                 // このTURNに紐づく生成画像（バブル直下へ表示）
@@ -731,6 +809,7 @@ const MessageItem = React.memo<MessageItemProps>(({
                                                 filename={att.filename}
                                                 alt={t(MESSAGE_LIST_I18N_KEYS.generatedImageAlt)}
                                                 className="w-24 h-24 object-cover rounded-lg border border-line-strong cursor-pointer hover:border-accent transition-colors"
+                                                lazy
                                                 onClick={() => onOpenImage(att, msg.id, turnKey)}
                                             />
                                         ))}
@@ -852,7 +931,7 @@ const MessageItem = React.memo<MessageItemProps>(({
 
                                 // TURN毎の読み上げ・再生ボタン（要件9.3。作成済みは再作成へ切替、再生ボタンは作成済みのみ）
                                 const ttsTurnButtons = (() => {
-                                    if (!ttsEnabled || !msg.id || !turn.turnId || !sessionId || isLoading) return null;
+                                    if (!ttsEnabled || !msg.id || !turn.turnId || !sessionId) return null;
                                     const turnActiveKey = ttsTurnActiveKey(msg.id, turn.turnId);
                                     const isTurnReading = ttsActiveKeys.has(turnActiveKey);
                                     const isTurnCancelling = ttsCancellingKeys.has(turnActiveKey);
@@ -899,10 +978,11 @@ const MessageItem = React.memo<MessageItemProps>(({
                                             })()}
                                             <button
                                                 onClick={() => isTurnReading ? onTTSCancel(turnActiveKey) : onTTSStart(msg.id!, turn.turnId!)}
-                                                disabled={otherActive || (isTurnReading && isTurnCancelling)}
+                                                disabled={otherActive || (isTurnReading ? isTurnCancelling : isRemaking)}
                                                 className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-fg bg-media-btn border border-line-strong hover:brightness-110 rounded-full shadow-sm transition disabled:opacity-40 disabled:cursor-not-allowed"
                                                 title={isTurnReading
                                                     ? tt('tts.button.cancel', 'キャンセル')
+                                                    : isRemaking ? t(MESSAGE_LIST_I18N_KEYS.reserveUnavailableRegenerating)
                                                     : hasAudio ? tt('tts.button.recreate', '再作成') : tt('tts.button.read', '読み上げ')}
                                             >
                                                 {isTurnReading ? (
@@ -922,7 +1002,7 @@ const MessageItem = React.memo<MessageItemProps>(({
                                 })();
 
                                 // 画像生成ボタン（TURN毎。バブル直下に文字ラベル付きで常時表示。timeLabelの有無とは独立）
-                                const generateButtonRow = (canUseComfyUI || ttsTurnButtons !== null) && msg.id && sessionId && !isLoading ? (
+                                const generateButtonRow = (canUseComfyUI || ttsTurnButtons !== null) && msg.id && sessionId ? (
                                     <div className="mt-1.5 flex justify-end items-center gap-1.5">
                                         {ttsTurnButtons}
                                         {/* AI分析破棄（今の生成方式の保持があり、生成中でないときだけ押せる） */}
@@ -940,9 +1020,9 @@ const MessageItem = React.memo<MessageItemProps>(({
                                         {canUseComfyUI && (
                                             <button
                                                 onClick={() => onGenerate(msg.id!, turn.turnId, turn.index)}
-                                                disabled={isTurnGenerating}
+                                                disabled={isTurnGenerating || isRemaking}
                                                 className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-fg bg-media-btn border border-image-gen-edge hover:brightness-110 rounded-full shadow-sm transition disabled:opacity-40 disabled:cursor-not-allowed"
-                                                title={t(MESSAGE_LIST_I18N_KEYS.imageGenerate)}
+                                                title={t(isRemaking ? MESSAGE_LIST_I18N_KEYS.reserveUnavailableRegenerating : MESSAGE_LIST_I18N_KEYS.imageGenerate)}
                                             >
                                                 {isTurnGenerating ? (
                                                     <Loader2 size={14} className="animate-spin text-image-gen-icon" />
@@ -1027,6 +1107,7 @@ const MessageItem = React.memo<MessageItemProps>(({
                                             filename={att.filename}
                                             alt={t(MESSAGE_LIST_I18N_KEYS.generatedImageAlt)}
                                             className="w-24 h-24 object-cover rounded-lg border border-line-strong cursor-pointer hover:border-accent transition-colors"
+                                            lazy
                                             onClick={() => onOpenImage(att, msg.id, lastTurnKey)}
                                         />
                                     ))}
@@ -1041,7 +1122,7 @@ const MessageItem = React.memo<MessageItemProps>(({
                                     </div>
                                 )}
                                 <div className="flex flex-wrap items-center gap-3">
-                                    {isLast && !isLoading && (
+                                    {isLast && !isLoading && !isSummarizing && (
                                         <button
                                             onClick={onRegenerate}
                                             className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-fg-muted hover:text-fg hover:bg-surface rounded-full transition-colors"
@@ -1051,7 +1132,7 @@ const MessageItem = React.memo<MessageItemProps>(({
                                             <span>{t(MESSAGE_LIST_I18N_KEYS.regenerate)}</span>
                                         </button>
                                     )}
-                                    {isLast && !isLoading && sessionId && models.length > 0 && !altModelOpen && (
+                                    {isLast && !isLoading && !isSummarizing && sessionId && models.length > 0 && !altModelOpen && (
                                         <button
                                             onClick={() => {
                                                 setAltProvider(selectedModelProvider);
@@ -1069,7 +1150,7 @@ const MessageItem = React.memo<MessageItemProps>(({
                                             <span>{t(MESSAGE_LIST_I18N_KEYS.regenerateWithModel)}</span>
                                         </button>
                                     )}
-                                    {isLast && !isLoading && sessionId && altModelOpen && (
+                                    {isLast && !isLoading && !isSummarizing && sessionId && altModelOpen && (
                                         <div className="flex flex-wrap items-center gap-1.5">
                                             {altDetailOpen ? (
                                                 <>
@@ -1189,7 +1270,7 @@ const MessageItem = React.memo<MessageItemProps>(({
                                             </button>
                                         </div>
                                     )}
-                                    {ttsEnabled && msg.id && sessionId && !isLoading && (() => {
+                                    {ttsEnabled && msg.id && sessionId && (() => {
                                         const messageKey = ttsMessageActiveKey(msg.id);
                                         const isMessageReading = ttsActiveKeys.has(messageKey);
                                         const isMessageCancelling = ttsCancellingKeys.has(messageKey);
@@ -1208,9 +1289,9 @@ const MessageItem = React.memo<MessageItemProps>(({
                                                 )}
                                                 <button
                                                     onClick={() => isMessageReading ? onTTSCancel(messageKey) : onTTSStart(msg.id!)}
-                                                    disabled={otherActive || (isMessageReading && isMessageCancelling)}
+                                                    disabled={otherActive || (isMessageReading ? isMessageCancelling : isRemaking)}
                                                     className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-fg bg-media-btn border border-line-strong hover:brightness-110 rounded-full shadow-sm transition disabled:opacity-40 disabled:cursor-not-allowed"
-                                                    title={isMessageReading ? tt('tts.button.cancel', 'キャンセル') : tt('tts.button.readAll', '全体読み上げ')}
+                                                    title={isMessageReading ? tt('tts.button.cancel', 'キャンセル') : isRemaking ? t(MESSAGE_LIST_I18N_KEYS.reserveUnavailableRegenerating) : tt('tts.button.readAll', '全体読み上げ')}
                                                 >
                                                     {isMessageReading ? (
                                                         <Loader2 size={12} className="animate-spin" />
@@ -1258,6 +1339,7 @@ const MessageItem = React.memo<MessageItemProps>(({
                                 rows={Math.max(3, editingState.content.split('\n').length)}
                                 autoFocus
                             />
+                            {editNote && <p className="mt-2 text-xs text-fg-muted">{editNote}</p>}
                             <div className="flex justify-end gap-2 mt-2">
                                 <button
                                     onClick={onEditCancel}
@@ -1267,7 +1349,8 @@ const MessageItem = React.memo<MessageItemProps>(({
                                 </button>
                                 <button
                                     onClick={onEditSave}
-                                    className="px-3 py-1.5 text-xs bg-accent hover:brightness-110 text-on-accent rounded transition-colors flex items-center gap-1"
+                                    disabled={!editingState.content.trim()}
+                                    className="px-3 py-1.5 text-xs bg-accent hover:brightness-110 text-on-accent rounded transition-colors flex items-center gap-1 disabled:opacity-60 disabled:cursor-not-allowed"
                                 >
                                     {t(COMMON_I18N_KEYS.save)}
                                 </button>
@@ -1341,10 +1424,13 @@ export const MessageList: React.FC<MessageListProps> = ({
     selectedModel,
     selectedModelProvider,
     isLoading,
+    isRegenerating = false,
     backendUrl = '',
     sessionId,
-    characterPaths = [],
+    characterPaths = NO_ITEMS,
     onActiveBackgroundChange,
+    summaryMarker = null,
+    isSummarizing = false,
     uiCatalog = null,
     enabledFeatures = null,
     actionChoices = null,
@@ -1352,8 +1438,10 @@ export const MessageList: React.FC<MessageListProps> = ({
     imageGenEnabled = false,
     imageBackend = null,
     ttsEnabled = false,
-    ttsEmojiList = [],
+    ttsEmojiList = NO_ITEMS,
+    ttsTagList = NO_ITEMS,
     getTTSPresetVoiceDesign,
+    getTTSPresetVoiceDesignV5,
     getAutoImageExcludedCharacters,
     onSelectChoice
 }) => {
@@ -1424,10 +1512,13 @@ export const MessageList: React.FC<MessageListProps> = ({
     // 画像生成
     // 進行中バブルのキー（`${msgId}::${turnId ?? turnIndex}`）→ 段階。複数 TURN を同時に持てる
     //（後から押した分は待機中＝予約として並ぶ。同一 TURN の二重投入だけを弾く）。
-    const [generating, setGenerating] = useState<Record<string, ImageJobStage>>({});
+    // 表示用は発言IDごとに分けて持つ（段階が変わった発言だけを描き直すため）。
+    const [generating, setGenerating] = useState<Record<string, Record<string, ImageJobStage>>>({});
     // useCallback の依存に入れずに最新値を参照するための写し。
     const generatingRef = useRef<Record<string, ImageJobStage>>({});
-    const updateGeneratingStage = useCallback((key: string, stage: ImageJobStage | null) => {
+    const updateGeneratingStage = useCallback((messageId: string, key: string, stage: ImageJobStage | null) => {
+        // 完了待ちの確認のたびに呼ばれるため、段階が同じなら何もしない。
+        if ((generatingRef.current[key] ?? null) === stage) return;
         const next = { ...generatingRef.current };
         if (stage) {
             next[key] = stage;
@@ -1435,7 +1526,15 @@ export const MessageList: React.FC<MessageListProps> = ({
             delete next[key];
         }
         generatingRef.current = next;
-        setGenerating(next);
+        setGenerating(prev => {
+            const stages = { ...prev[messageId] };
+            if (stage) {
+                stages[key] = stage;
+            } else {
+                delete stages[key];
+            }
+            return { ...prev, [messageId]: stages };
+        });
     }, []);
     const [imageAttachments, setImageAttachments] = useState<Record<string, ImageAttachment[]>>({});
     const [expandedAttachment, setExpandedAttachment] = useState<ImageAttachment | null>(null);
@@ -1460,8 +1559,13 @@ export const MessageList: React.FC<MessageListProps> = ({
 
     // 背景画像用state
     const [activeBackgroundUrl, setActiveBackgroundUrl] = useState<string | null>(null);
-    // 可視中のチャットバブル（TURN）キー集合（`${msgId}::${turnId ?? turnIndex}`）
-    const [visibleTurnKeys, setVisibleTurnKeys] = useState<Set<string>>(new Set());
+    // 可視中のチャットバブル（TURN）キー集合（`${msgId}::${turnId ?? turnIndex}`）。
+    // スクロールのたびに変わるため、描き直しが起きないよう state では持たない。
+    const visibleTurnKeysRef = useRef<Set<string>>(new Set());
+    const backgroundLayoutRef = useRef<BackgroundLayout | null>(null);
+    // 背景に出している（取得中を含む）画像と、その取得の番号
+    const backgroundTargetRef = useRef<string | null>(null);
+    const backgroundRequestRef = useRef(0);
     // バブルごとの背景画像手動選択（turnKey → attachmentのfilename。旧データはmsgIdキー）- sessionId単位でlocalStorageに永続化
     const [backgroundOverrides, setBackgroundOverrides] = useState<Record<string, string>>({});
 
@@ -1495,7 +1599,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                     .map(turn => turn.turnId)
                     .filter((id): id is string => Boolean(id)),
             })));
-    const tts = useTTSReading(backendUrl, sessionId ?? null, ttsEnabled, getTTSPresetVoiceDesign, buildTTSPlaylist);
+    const tts = useTTSReading(backendUrl, sessionId ?? null, ttsEnabled, getTTSPresetVoiceDesign, buildTTSPlaylist, getTTSPresetVoiceDesignV5);
     // Sticky 停止ボタンの表示設定（tts_config.json の stopButtonEnabled）。
     // マウント時と再生開始時に読み、トグル変更は次の再生開始時に追随する。
     const [stopButtonVisible, setStopButtonVisible] = useState(false);
@@ -1610,7 +1714,7 @@ export const MessageList: React.FC<MessageListProps> = ({
         })();
     }, [sessionId, backendUrl, canUseComfyUI]);
 
-    // AI 分析結果の保持状況（サーバーが今選んでいる生成方式の分）。破棄ボタンの押せる・押せないに使う。
+    // AI 分析結果の保持状況（サーバーが今選んでいる生成方式とモデルの世代の分）。破棄ボタンの押せる・押せないに使う。
     // 取れないときは保持なしとして扱う（破棄ボタンは押せないだけで、画像生成には影響しない）。
     const [imageAnalysis, setImageAnalysis] = useState<ImageAnalysisStatus | null>(null);
     // 取り直しの途中でセッションが切り替わったら、古いセッションの結果で上書きしない。
@@ -1636,95 +1740,54 @@ export const MessageList: React.FC<MessageListProps> = ({
         void refreshImageAnalysis();
     }, [sessionId, backendUrl, canUseComfyUI, imageBackend, refreshImageAnalysis]);
 
-    // IntersectionObserver: チャットバブル（TURN）の可視判定
+    // 保持はモデルの世代ごとに分かれているため、使用モデルが変わったときも取り直す。
     useEffect(() => {
-        if (!settings.enableBackgroundImage) {
+        const handler = () => { void refreshImageAnalysis(); };
+        window.addEventListener(IMAGE_MODEL_CHANGED_EVENT, handler);
+        return () => window.removeEventListener(IMAGE_MODEL_CHANGED_EVENT, handler);
+    }, [refreshImageAnalysis]);
+
+    // 背景画像の判定。スクロール中に何度も呼ばれるため、描き直しを起こさずに調べ、
+    // 出す画像が変わったときだけ切り替える。
+    // 画面中央に最も近いチャットバブル（TURN）を基準にし、中央バブルに画像がなければ
+    // メッセージ境界を越えて上のバブルへ遡り、最初に画像を持つバブルの画像を表示する
+    //（下方向へは探さない）。
+    const evaluateBackground = useStableCallback(() => {
+        const clearBackground = () => {
+            backgroundTargetRef.current = null;
+            backgroundRequestRef.current += 1;
             setActiveBackgroundUrl(null);
+        };
+        if (!settings.enableBackgroundImage || visibleTurnKeysRef.current.size === 0) {
+            clearBackground();
             return;
         }
         const container = containerRef.current;
         if (!container) return;
 
-        const observer = new IntersectionObserver(
-            (entries) => {
-                setVisibleTurnKeys(prev => {
-                    const next = new Set(prev);
-                    for (const entry of entries) {
-                        const turnKey = (entry.target as HTMLElement).dataset.turnKey;
-                        if (!turnKey) continue;
-                        if (entry.isIntersecting) {
-                            next.add(turnKey);
-                        } else {
-                            next.delete(turnKey);
-                        }
-                    }
-                    return next;
-                });
-            },
-            { root: container, threshold: 0 }
-        );
-
-        // 現在のバブル要素を全て監視
-        for (const el of container.querySelectorAll('[data-turn-key]')) {
-            observer.observe(el);
+        let layout = backgroundLayoutRef.current;
+        // 編集などでバブルの要素が入れ替わっていたら作り直す
+        const isStale = () => Array.from(visibleTurnKeysRef.current).some(key =>
+            layout?.indexesByTurnKey.get(key)?.some(i => !layout?.turnEls[i].isConnected));
+        if (!layout || isStale()) {
+            layout = buildBackgroundLayout(container, imageAttachments, messages);
+            backgroundLayoutRef.current = layout;
         }
+        const { turnEls, indexesByTurnKey, attachmentsByTurnKey } = layout;
 
-        return () => observer.disconnect();
-    }, [settings.enableBackgroundImage, messages, imageAttachments]);
-
-    // 画面中央に最も近いチャットバブル（TURN）を基準に背景を設定。
-    // 中央バブルに画像がなければ、メッセージ境界を越えて上のバブルへ遡り、
-    // 最初に画像を持つバブルの画像を表示する（下方向へは探さない）。
-    useEffect(() => {
-        if (!settings.enableBackgroundImage || visibleTurnKeys.size === 0) {
-            setActiveBackgroundUrl(null);
-            return;
-        }
-        const container = containerRef.current;
-        if (!container) return;
-
+        // 可視バブルのうち中央に最も近いもの（画像の有無は問わない。同じ近さなら上のバブル）
         const containerRect = container.getBoundingClientRect();
         const containerCenter = containerRect.top + containerRect.height / 2;
-
-        // DOM順の全バブル要素（遡りは画面外のバブルも対象にするため全量を取る）
-        const turnEls = Array.from(container.querySelectorAll<HTMLElement>('[data-turn-key]'));
-
-        // 添付をバブルへ解決（縮小表示側と同じ優先順: turnId → turnIndex → 末尾TURN）
-        const turnElsByMsg = new Map<string, HTMLElement[]>();
-        for (const el of turnEls) {
-            const msgId = el.dataset.msgId;
-            if (!msgId) continue;
-            turnElsByMsg.set(msgId, [...(turnElsByMsg.get(msgId) ?? []), el]);
-        }
-        const attachmentsByTurnKey = new Map<string, ImageAttachment[]>();
-        for (const [msgId, atts] of Object.entries(imageAttachments)) {
-            const els = turnElsByMsg.get(msgId);
-            if (!els || els.length === 0) continue;
-            for (const att of atts) {
-                let target: HTMLElement | undefined;
-                if (att.turnId) target = els.find(e => e.dataset.turnId === att.turnId);
-                if (!target && typeof att.turnIndex === 'number') {
-                    target = els.find(e => e.dataset.turnIndex === String(att.turnIndex));
-                }
-                // 両方未照合は旧データ（末尾TURN扱い。縮小表示の末尾配置と揃える）
-                if (!target) target = els[els.length - 1];
-                const key = target.dataset.turnKey;
-                if (!key) continue;
-                attachmentsByTurnKey.set(key, [...(attachmentsByTurnKey.get(key) ?? []), att]);
-            }
-        }
-
-        // 可視バブルのうち中央に最も近いもの（画像の有無は問わない）
         let centerIdx = -1;
         let closestDistance = Infinity;
-        for (let i = 0; i < turnEls.length; i++) {
-            const key = turnEls[i].dataset.turnKey;
-            if (!key || !visibleTurnKeys.has(key)) continue;
-            const rect = turnEls[i].getBoundingClientRect();
-            const distance = Math.abs(rect.top + rect.height / 2 - containerCenter);
-            if (distance < closestDistance) {
-                closestDistance = distance;
-                centerIdx = i;
+        for (const key of visibleTurnKeysRef.current) {
+            for (const i of indexesByTurnKey.get(key) ?? []) {
+                const rect = turnEls[i].getBoundingClientRect();
+                const distance = Math.abs(rect.top + rect.height / 2 - containerCenter);
+                if (distance < closestDistance || (distance === closestDistance && i < centerIdx)) {
+                    closestDistance = distance;
+                    centerIdx = i;
+                }
             }
         }
 
@@ -1739,26 +1802,70 @@ export const MessageList: React.FC<MessageListProps> = ({
         }
 
         const targetKey = targetEl?.dataset.turnKey;
-        if (targetKey && sessionId) {
-            const attachments = attachmentsByTurnKey.get(targetKey)!;
-            // 手動選択はバブルキー優先、旧形式（msgId単位）へフォールバック
-            const targetMsgId = targetEl?.dataset.msgId;
-            const overrideFilename = backgroundOverrides[targetKey]
-                ?? (targetMsgId ? backgroundOverrides[targetMsgId] : undefined);
-            const targetAtt = overrideFilename
-                ? attachments.find(a => a.filename === overrideFilename) || attachments[0]
-                : attachments[0];
-            // 認証付き取得（<img> と同じ理由で直URLは公開ビルドで401になる）。
-            // 非同期解決のため、依存変化後の遅延反映は canceled フラグで捨てる。
-            let canceled = false;
-            resolveAuthedImageUrl(backendUrl, sessionId, targetAtt.filename)
-                .then(url => { if (!canceled) setActiveBackgroundUrl(url); })
-                .catch(() => { /* 取得失敗時は現在の背景を維持 */ });
-            return () => { canceled = true; };
-        } else {
-            setActiveBackgroundUrl(null);
+        if (!targetKey || !sessionId) {
+            clearBackground();
+            return;
         }
-    }, [visibleTurnKeys, imageAttachments, settings.enableBackgroundImage, backendUrl, sessionId, backgroundOverrides]);
+        const attachments = attachmentsByTurnKey.get(targetKey)!;
+        // 手動選択はバブルキー優先、旧形式（msgId単位）へフォールバック
+        const targetMsgId = targetEl?.dataset.msgId;
+        const overrideFilename = backgroundOverrides[targetKey]
+            ?? (targetMsgId ? backgroundOverrides[targetMsgId] : undefined);
+        const targetAtt = overrideFilename
+            ? attachments.find(a => a.filename === overrideFilename) || attachments[0]
+            : attachments[0];
+        const target = getImageUrl(backendUrl, sessionId, targetAtt.filename);
+        if (backgroundTargetRef.current === target) return;
+        backgroundTargetRef.current = target;
+        // 認証付き取得（<img> と同じ理由で直URLは公開ビルドで401になる）。
+        // 非同期解決のため、対象が変わった後の遅延反映は番号で見分けて捨てる。
+        const request = ++backgroundRequestRef.current;
+        resolveAuthedImageUrl(backendUrl, sessionId, targetAtt.filename)
+            .then(url => { if (backgroundRequestRef.current === request) setActiveBackgroundUrl(url); })
+            .catch(() => {
+                // 取得失敗時は現在の背景を維持し、次の判定でもう一度取得する
+                if (backgroundRequestRef.current === request) backgroundTargetRef.current = null;
+            });
+    });
+
+    // バブルの並びは描き直しで変わりうるため、控えは描き直すたびに捨てる（次の判定で作り直す）。
+    useEffect(() => {
+        backgroundLayoutRef.current = null;
+    });
+
+    // IntersectionObserver: チャットバブル（TURN）の可視判定
+    useEffect(() => {
+        if (!settings.enableBackgroundImage) return;
+        const container = containerRef.current;
+        if (!container) return;
+
+        const observer = new IntersectionObserver(
+            (entries) => {
+                for (const entry of entries) {
+                    const turnKey = (entry.target as HTMLElement).dataset.turnKey;
+                    if (!turnKey) continue;
+                    if (entry.isIntersecting) {
+                        visibleTurnKeysRef.current.add(turnKey);
+                    } else {
+                        visibleTurnKeysRef.current.delete(turnKey);
+                    }
+                }
+                evaluateBackground();
+            },
+            { root: container, threshold: 0 }
+        );
+
+        // 現在のバブル要素を全て監視
+        for (const el of container.querySelectorAll('[data-turn-key]')) {
+            observer.observe(el);
+        }
+
+        return () => observer.disconnect();
+    }, [settings.enableBackgroundImage, messages, imageAttachments, evaluateBackground]);
+
+    useEffect(() => {
+        evaluateBackground();
+    }, [imageAttachments, settings.enableBackgroundImage, backendUrl, sessionId, backgroundOverrides, evaluateBackground]);
 
     // スクロール時に背景を再評価（IntersectionObserverのコールバック外）
     useEffect(() => {
@@ -1770,9 +1877,7 @@ export const MessageList: React.FC<MessageListProps> = ({
         const handleScroll = () => {
             if (!ticking) {
                 requestAnimationFrame(() => {
-                    // visibleTurnKeysの変更をトリガー（IntersectionObserverが処理）
-                    // ただし中央判定の再評価が必要なので、stateを微更新
-                    setVisibleTurnKeys(prev => new Set(prev));
+                    evaluateBackground();
                     ticking = false;
                 });
                 ticking = true;
@@ -1781,7 +1886,18 @@ export const MessageList: React.FC<MessageListProps> = ({
 
         container.addEventListener('scroll', handleScroll, { passive: true });
         return () => container.removeEventListener('scroll', handleScroll);
-    }, [settings.enableBackgroundImage]);
+    }, [settings.enableBackgroundImage, evaluateBackground]);
+
+    // ほかの会話へ移ったときと画面を閉じたときに、前の会話の画像を手放す（背景を先に消す）。
+    useEffect(() => {
+        if (!sessionId) return;
+        return () => {
+            backgroundTargetRef.current = null;
+            backgroundRequestRef.current += 1;
+            setActiveBackgroundUrl(null);
+            releaseSessionImages(backendUrl, sessionId);
+        };
+    }, [backendUrl, sessionId]);
 
     // 画像生成の投入（ジョブ送信のみ。返る jobId で完了待ちへ続ける）。
     // turnId / turnIndex は対象のチャットバブル（TURN）の指定（turnId優先）。
@@ -1794,7 +1910,7 @@ export const MessageList: React.FC<MessageListProps> = ({
         // backendUrl は同梱ビルドでは空文字（同一オリジン相対）なのでガード対象にしない
         const key = `${messageId}::${turnId ?? turnIndex}`;
         if (!canUseComfyUI || !sessionId || generatingRef.current[key]) return null;
-        updateGeneratingStage(key, 'reserved');
+        updateGeneratingStage(messageId, key, 'reserved');
         try {
             // ジョブ送信（即座にjobIdが返る）
             const submitted = await generateFromChat(backendUrl, sessionId, messageId, turnId, turnIndex);
@@ -1802,7 +1918,7 @@ export const MessageList: React.FC<MessageListProps> = ({
             return submitted.jobId;
         } catch (e: any) {
             if (!disposedRef.current) {
-                updateGeneratingStage(key, null);
+                updateGeneratingStage(messageId, key, null);
             }
             // 409: 既に処理中 → 重複扱い（何もしない）
             if (e.response?.status === 409) {
@@ -1836,11 +1952,11 @@ export const MessageList: React.FC<MessageListProps> = ({
                 }
                 const { status, stage, nextJobId, imageAttachment, error } = statusData;
                 if (status === 'pending') {
-                    updateGeneratingStage(key, stage === 'render-waiting' ? 'render-waiting' : 'reserved');
+                    updateGeneratingStage(messageId, key, stage === 'render-waiting' ? 'render-waiting' : 'reserved');
                     continue;
                 }
                 if (status === 'processing') {
-                    updateGeneratingStage(key, stage === 'analyzing' || stage === 'rendering' ? stage : 'processing');
+                    updateGeneratingStage(messageId, key, stage === 'analyzing' || stage === 'rendering' ? stage : 'processing');
                     attempts++;
                     continue;
                 }
@@ -1849,7 +1965,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                         // 分析完了 → 後続の生成ジョブへ乗り換える
                         jobId = nextJobId;
                         attempts = 0;
-                        updateGeneratingStage(key, 'render-waiting');
+                        updateGeneratingStage(messageId, key, 'render-waiting');
                         continue;
                     }
                     if (imageAttachment) {
@@ -1878,7 +1994,7 @@ export const MessageList: React.FC<MessageListProps> = ({
             }
         } finally {
             if (!disposedRef.current) {
-                updateGeneratingStage(key, null);
+                updateGeneratingStage(messageId, key, null);
                 // 分析が保持されたかを反映する（分析後に生成で失敗しても保持は残るため、成否を問わず取り直す）。
                 void refreshImageAnalysis();
             }
@@ -2085,6 +2201,7 @@ export const MessageList: React.FC<MessageListProps> = ({
         }
         void tts.readMessage(messageId);
     };
+    const stableOnOpenMuseLogin = useStableCallback(() => onOpenMuseLogin?.());
     const stableOnTTSStart = useStableCallback(handleTTSStart);
     const stableOnTTSCancel = useStableCallback(tts.cancel);
     // 個別TURNの再生（要件14.1「続きを自動再生」）: トグルONならそのTURNから通し再生に
@@ -2112,8 +2229,11 @@ export const MessageList: React.FC<MessageListProps> = ({
     const stableOnTTSStopPlayback = useStableCallback(tts.stopPlayback);
     const stableOnTTSDeleteAudio = useStableCallback((messageId: string) => setTtsDeleteTarget(messageId));
 
+    // 再生成は最後のユーザーの発言より後の応答を作り直す（サーバーが切り落とす範囲と同じ）
+    const remakingFrom = isRegenerating ? messages.map(m => m.role).lastIndexOf('user') + 1 : messages.length;
+
     return (
-        <div ref={containerRef} className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 relative">
+        <div ref={containerRef} {...{ [MESSAGE_SCROLL_ATTRIBUTE]: '' }} className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 relative">
             {/* 背景画像 */}
             {!useChatAreaBackground && activeBackgroundUrl && (
                 <div
@@ -2134,57 +2254,75 @@ export const MessageList: React.FC<MessageListProps> = ({
                 </div>
             )}
             {messages.map((msg, i) => (
-                <MessageItem
-                    key={msg.id ?? `idx-${i}`}
-                    msg={msg}
-                    isLast={i === messages.length - 1}
-                    settings={settings}
-                    editingState={editingState && msg.id && editingState.messageId === msg.id ? editingState : null}
-                    attachments={msg.id ? imageAttachments[msg.id] : undefined}
-                    generating={generating}
-                    canUseComfyUI={canUseComfyUI}
-                    isLoading={isLoading}
-                    backendUrl={backendUrl}
-                    sessionId={sessionId}
-                    characterImageDirectoryMap={characterImageDirectoryMap}
-                    characterIconUrls={characterIconUrls}
-                    hasActiveBackground={!!activeBackgroundUrl}
-                    onEditStart={stableOnEditStart}
-                    onEditCancel={stableOnEditCancel}
-                    onEditSave={stableOnEditSave}
-                    onEditChange={stableOnEditChange}
-                    onRegenerate={stableOnRegenerate}
-                    onRegenerateWithModel={stableOnRegenerateWithModel}
-                    regenerateClaudeEffort={regenerateClaudeEffort}
-                    regenerateAntigravityThinking={regenerateAntigravityThinking}
-                    regenerateMuseEffort={regenerateMuseEffort}
-                    onOpenMuseLogin={onOpenMuseLogin}
-                    models={models}
-                    selectedModel={selectedModel}
-                    selectedModelProvider={selectedModelProvider}
-                    onGenerate={stableOnGenerate}
-                    analysisTurnKeys={msg.id ? imageAnalysis?.turns[msg.id] : undefined}
-                    onDiscardAnalysis={stableOnDiscardAnalysis}
-                    onOpenImage={stableOnOpenImage}
-                    onOpenExternalImage={stableOnOpenExternalImage}
-                    uiCatalog={uiCatalog}
-                    ttsEnabled={ttsEnabled}
-                    ttsEmojiList={ttsEmojiList}
-                    ttsIndex={tts.index}
-                    ttsActiveKeys={tts.activeKeys}
-                    ttsCancellingKeys={tts.cancellingKeys}
-                    ttsActiveMessageIds={tts.activeMessageIds}
-                    ttsNotice={tts.notice}
-                    ttsPlayingFinalKey={tts.playingFinalKey}
-                    ttsSequenceActive={tts.sequenceActive}
-                    ttsSequenceCurrentKey={tts.sequenceCurrentKey}
-                    onTTSStart={stableOnTTSStart}
-                    onTTSCancel={stableOnTTSCancel}
-                    onTTSPlayFinal={stableOnTTSPlayFinal}
-                    onTTSStopFinal={stableOnTTSStopFinal}
-                    onTTSStopPlayback={stableOnTTSStopPlayback}
-                    onTTSDeleteAudio={stableOnTTSDeleteAudio}
-                />
+                <React.Fragment key={msg.id ?? `idx-${i}`}>
+                    <MessageItem
+                        msg={msg}
+                        isLast={i === messages.length - 1}
+                        settings={settings}
+                        editingState={editingState && msg.id && editingState.messageId === msg.id ? editingState : null}
+                        attachments={msg.id ? imageAttachments[msg.id] : undefined}
+                        generating={msg.id ? generating[msg.id] : undefined}
+                        canUseComfyUI={canUseComfyUI}
+                        isLoading={isLoading}
+                        isRemaking={i >= remakingFrom}
+                        isSummarizing={isSummarizing}
+                        editNote={summaryMarker && i <= summaryMarker.index ? summaryMarker.editNote : undefined}
+                        backendUrl={backendUrl}
+                        sessionId={sessionId}
+                        characterImageDirectoryMap={characterImageDirectoryMap}
+                        characterIconUrls={characterIconUrls}
+                        hasActiveBackground={!!activeBackgroundUrl}
+                        onEditStart={stableOnEditStart}
+                        onEditCancel={stableOnEditCancel}
+                        onEditSave={stableOnEditSave}
+                        onEditChange={stableOnEditChange}
+                        onRegenerate={stableOnRegenerate}
+                        onRegenerateWithModel={stableOnRegenerateWithModel}
+                        regenerateClaudeEffort={regenerateClaudeEffort}
+                        regenerateAntigravityThinking={regenerateAntigravityThinking}
+                        regenerateMuseEffort={regenerateMuseEffort}
+                        onOpenMuseLogin={onOpenMuseLogin ? stableOnOpenMuseLogin : undefined}
+                        models={models}
+                        selectedModel={selectedModel}
+                        selectedModelProvider={selectedModelProvider}
+                        onGenerate={stableOnGenerate}
+                        analysisTurnKeys={msg.id ? imageAnalysis?.turns[msg.id] : undefined}
+                        onDiscardAnalysis={stableOnDiscardAnalysis}
+                        onOpenImage={stableOnOpenImage}
+                        onOpenExternalImage={stableOnOpenExternalImage}
+                        uiCatalog={uiCatalog}
+                        ttsEnabled={ttsEnabled}
+                        ttsEmojiList={ttsEmojiList}
+                        ttsTagList={ttsTagList}
+                        ttsIndex={tts.index}
+                        ttsActiveKeys={tts.activeKeys}
+                        ttsCancellingKeys={tts.cancellingKeys}
+                        ttsActiveMessageIds={tts.activeMessageIds}
+                        ttsNotice={tts.notice}
+                        ttsPlayingFinalKey={tts.playingFinalKey}
+                        ttsSequenceActive={tts.sequenceActive}
+                        ttsSequenceCurrentKey={tts.sequenceCurrentKey}
+                        onTTSStart={stableOnTTSStart}
+                        onTTSCancel={stableOnTTSCancel}
+                        onTTSPlayFinal={stableOnTTSPlayFinal}
+                        onTTSStopFinal={stableOnTTSStopFinal}
+                        onTTSStopPlayback={stableOnTTSStopPlayback}
+                        onTTSDeleteAudio={stableOnTTSDeleteAudio}
+                    />
+                    {summaryMarker?.index === i && (
+                        <div className="relative z-[1] flex items-center gap-3">
+                            <span className="flex-1 border-t border-line-strong" />
+                            <button
+                                type="button"
+                                onClick={summaryMarker.onOpen}
+                                className="px-3 py-1 rounded-full text-xs bg-surface border border-line-strong text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors"
+                            >
+                                {summaryMarker.label}
+                            </button>
+                            <span className="flex-1 border-t border-line-strong" />
+                        </div>
+                    )}
+                </React.Fragment>
             ))}
 
             {/* 行動選択肢（支援者向け）: 最新のAI応答直下に表示。選択して送信すると
@@ -2308,8 +2446,6 @@ export const MessageList: React.FC<MessageListProps> = ({
                                         }
                                         return next;
                                     });
-                                    // 可視判定を再トリガー
-                                    setVisibleTurnKeys(prev => new Set(prev));
                                     closeExpandedImage();
                                 }}
                                 className="p-2 rounded-lg bg-bg/80 border border-line-strong text-fg hover:text-fg hover:border-accent transition-colors"

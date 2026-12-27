@@ -54,8 +54,11 @@ In "Voice link", link the voice used for text-to-speech to the character.
 ![Voice link](../images/ja/07-3-02-voice-link.png)
 
 - **Voice**: Select it to show a searchable popup, and choose a registered voice or "(none)". Use "Preview with this character" to play the voice with the saved settings.
-- **VoiceDesign caption**: Describe the voice quality in text (for example, calm, low female voice).
-- **Per-character cfg override**: Select the heading to show the cfg_scale_caption and cfg_scale_speaker fields. When they are empty, the global defaults are used.
+- **VoiceDesign caption** (for v4 models): Describe the voice quality in text (for example, calm, low female voice).
+- **Voice caption and style caption** (for v5 models): In "Voice caption", describe what the voice is like (for example, calm, low female voice), and in "Style caption", describe how it is spoken (for example, polite and gentle). When a voice created from reference audio is selected, or when the model does not support the voice caption, "Voice caption" is shown as unavailable together with the reason.
+- **Per-character cfg override**: Select the heading to show the cfg_scale_caption field for v4 models, or the cfg_scale_voice and cfg_scale_style fields for v5 models. The cfg_scale_speaker field is shown for both. When they are empty, the global defaults are used.
+
+The fields shown follow the generation of the connected text-to-speech model ("Model generations" in [11 Text-to-Speech](11-tts.md)). When the model cannot be checked, the fields for both v4 and v5 are shown. The v4 fields and the v5 fields are saved separately, and what you enter in one is not carried over to the other.
 
 Select "Save" to save the link. This setting is saved in the character itself and applies to all conversations. How to register voices is explained in [07-4 Materials: Voices](07-material-voice.md).
 

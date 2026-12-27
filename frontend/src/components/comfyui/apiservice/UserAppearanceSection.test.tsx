@@ -9,6 +9,8 @@ import {
     type ReferenceImage,
     type UserAppearance,
 } from '../../../api/comfyui';
+import { COMMON_I18N_KEYS, COMMON_TEXT_FALLBACK_JA } from '../../../constants/i18n';
+import { AppDialogHost } from '../../AppDialogHost';
 import { COMMON } from '../constants';
 import { UserAppearanceSection } from './UserAppearanceSection';
 
@@ -22,8 +24,8 @@ vi.mock('../../../api/comfyui', async (importOriginal) => ({
     forgetAuthedUrl: vi.fn(),
 }));
 
-const refA: ReferenceImage = { id: 'ref-a', file: 'api_reference/user/ref-a.png', kind: 'character', strength: 0.6, fidelity: 0.5 };
-const refB: ReferenceImage = { id: 'ref-b', file: 'api_reference/user/ref-b.png', kind: 'character', strength: 0.6, fidelity: 0.5 };
+const refA: ReferenceImage = { id: 'ref-a', file: 'api_reference/user/ref-a.png', kind: 'character', strength: 0.6, fidelity: 0.5, anyOutfit: false };
+const refB: ReferenceImage = { id: 'ref-b', file: 'api_reference/user/ref-b.png', kind: 'character', strength: 0.6, fidelity: 0.5, anyOutfit: false };
 
 const baseAppearance = (refs: ReferenceImage[]): UserAppearance => ({
     names: [],
@@ -54,7 +56,10 @@ const deferred = (): Deferred => {
 
 const renderSection = async () => {
     const view = render(
-        <UserAppearanceSection backendUrl="http://backend" service="novelai" active referenceDisabledNote="" />,
+        <>
+            <UserAppearanceSection backendUrl="http://backend" service="novelai" active referenceUnsupportedNote="" />
+            <AppDialogHost />
+        </>,
     );
     await waitFor(() => expect(getApiServiceUserAppearance).toHaveBeenCalled());
     await waitFor(() => expect(view.container.querySelector('input[type="file"]')).not.toBeNull());
@@ -67,14 +72,19 @@ const removeButton = (container: HTMLElement): HTMLButtonElement => {
     return button as HTMLButtonElement;
 };
 
-const strengthSlider = (): HTMLInputElement => screen.getAllByRole('slider')[0] as HTMLInputElement;
+// ゴミ箱を押し、確認モーダルの「はい」を押す。
+const confirmRemove = async (container: HTMLElement) => {
+    await userEvent.click(removeButton(container));
+    await userEvent.click(screen.getByRole('button', { name: COMMON_TEXT_FALLBACK_JA[COMMON_I18N_KEYS.yes] }));
+};
+
+const strengthSlider =(): HTMLInputElement => screen.getAllByRole('slider')[0] as HTMLInputElement;
 
 describe('UserAppearanceSection の保存と参照画像操作の順序', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         callOrder = [];
         stored = baseAppearance([refA]);
-        vi.spyOn(window, 'confirm').mockReturnValue(true);
         vi.mocked(getApiServiceUserAppearance).mockImplementation(async () => structuredClone(stored));
         vi.mocked(saveApiServiceUserAppearance).mockImplementation(async (_url, appearance) => {
             callOrder.push('save');
@@ -105,7 +115,7 @@ describe('UserAppearanceSection の保存と参照画像操作の順序', () => 
 
         fireEvent.change(strengthSlider(), { target: { value: '0.9' } });
         await waitFor(() => expect(callOrder).toContain('save-start'));
-        await userEvent.click(removeButton(container));
+        await confirmRemove(container);
         // 保存が終わるまで削除は送られない。
         expect(deleteUserReferenceImage).not.toHaveBeenCalled();
 
@@ -154,7 +164,7 @@ describe('UserAppearanceSection の保存と参照画像操作の順序', () => 
         await waitFor(() => expect(callOrder).toContain('save-start'));
         const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
         fireEvent.change(textarea, { target: { value: 'short hair, glasses' } });
-        await userEvent.click(removeButton(container));
+        await confirmRemove(container);
 
         gate.resolve();
         await waitFor(() => expect(deleteUserReferenceImage).toHaveBeenCalledTimes(1));
@@ -174,7 +184,7 @@ describe('UserAppearanceSection の保存と参照画像操作の順序', () => 
         await waitFor(() => expect(screen.getByText(COMMON.MESSAGES.SAVE_FAILED)).toBeTruthy());
         // 未保存のまま削除すると、先に保存をやり直す。それも失敗したら削除は送らない。
         vi.mocked(saveApiServiceUserAppearance).mockRejectedValueOnce(new Error('save failed again'));
-        await userEvent.click(removeButton(container));
+        await confirmRemove(container);
         await waitFor(() => expect(saveApiServiceUserAppearance).toHaveBeenCalledTimes(2));
         await waitFor(() => expect(removeButton(container).disabled).toBe(false));
         expect(deleteUserReferenceImage).not.toHaveBeenCalled();
@@ -183,7 +193,7 @@ describe('UserAppearanceSection の保存と参照画像操作の順序', () => 
 
         // 保存は通るが削除が失敗する場合も、一覧に残して失敗を表示する。
         vi.mocked(deleteUserReferenceImage).mockRejectedValueOnce(new Error('delete failed'));
-        await userEvent.click(removeButton(container));
+        await confirmRemove(container);
         await waitFor(() => expect(deleteUserReferenceImage).toHaveBeenCalledTimes(1));
         await waitFor(() => expect(removeButton(container).disabled).toBe(false));
         expect(screen.getAllByRole('slider')).toHaveLength(2);

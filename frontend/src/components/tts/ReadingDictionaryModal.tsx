@@ -1,7 +1,8 @@
 /**
  * ReadingDictionaryModal.tsx - 読み上げの読み仮名辞書の窓
  *
- * 登録した文字列を、読み上げのときに読み仮名へ置き換えて Irodori-TTS へ送るための辞書。
+ * 登録した文字列を、読み上げのときに読み仮名へ置き換えて送るための辞書。
+ * どの読み上げに当てるかは1件ごとのチェックで決め、一覧のチェックはその場で保存する。
  * 上で検索し、下の固定欄から追加し、行のゴミ箱・選択した行の一括削除で消す（どちらも確認を挟む）。
  * クイック設定の音声読み上げと、素材づくりの声のタブから開く。
  * 値の正本はサーバーの辞書で、追加・削除の応答（辞書全体）で一覧を置き換える。
@@ -15,7 +16,7 @@ import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { IconButton } from '../ui/IconButton';
 import { TextField } from '../ui/TextField';
-import { addReadingDictionaryEntry, deleteReadingDictionaryEntries, fetchReadingDictionary, type ReadingDictionaryEntry } from '../../api/tts';
+import { addReadingDictionaryEntry, deleteReadingDictionaryEntries, fetchReadingDictionary, type ReadingDictionaryEntry, type ReadingDictionaryTargets } from '../../api/tts';
 import { resolveMessage, type I18NCatalog } from '../../api/i18n';
 
 interface Props {
@@ -36,6 +37,32 @@ const INPUT_ERROR_FALLBACK_JA: Record<string, string> = {
 const fill = (text: string, values: Record<string, string | number>) =>
     text.replace(/\{\{(\w+)\}\}/g, (slot, name: string) => (name in values ? String(values[name]) : slot));
 
+// 言葉をどの読み上げに当てるかのチェックの組（一覧の各行と追加の欄で共用する）。
+const TargetChecks: React.FC<{
+    value: ReadingDictionaryTargets;
+    onToggle: (target: keyof ReadingDictionaryTargets, checked: boolean) => void;
+    disabled: boolean;
+    // 読み上げソフト向けの名前の頭に付ける語（どの言葉のチェックか）
+    name: string;
+    className?: string;
+}> = ({ value, onToggle, disabled, name, className = '' }) => (
+    <span className={`shrink-0 flex text-xs text-fg-muted ${className}`}>
+        {([['irodori', 'Irodori-TTS'], ['fish', 'Fish Audio']] as const).map(([target, label]) => (
+            <label key={target} className="flex items-center gap-1.5 cursor-pointer select-none whitespace-nowrap">
+                <input
+                    type="checkbox"
+                    checked={value[target]}
+                    onChange={e => onToggle(target, e.target.checked)}
+                    disabled={disabled}
+                    aria-label={`${name}: ${label}`}
+                    className="accent-accent"
+                />
+                {label}
+            </label>
+        ))}
+    </span>
+);
+
 const matches = (entry: ReadingDictionaryEntry, query: string) =>
     query === '' || entry.key.includes(query) || entry.reading.includes(query);
 
@@ -51,6 +78,8 @@ const ReadingDictionaryModalBody: React.FC<Props> = ({ onClose, backendUrl, uiCa
     const [selected, setSelected] = useState<Set<string>>(() => new Set());
     const [newKey, setNewKey] = useState('');
     const [newReading, setNewReading] = useState('');
+    // 追加の欄のチェック。null は触っていない（登録済みの言葉なら今の印、新しい言葉なら両方入）
+    const [newTargets, setNewTargets] = useState<ReadingDictionaryTargets | null>(null);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
     // 削除の確認に出しているキー（1件ならゴミ箱、複数なら一括削除）。null は確認を出していない
@@ -83,7 +112,11 @@ const ReadingDictionaryModalBody: React.FC<Props> = ({ onClose, backendUrl, uiCa
     const trimmedKey = newKey.trim();
     const trimmedReading = newReading.trim();
     const canAdd = trimmedKey !== '' && trimmedReading !== '' && !saving;
-    const willReplace = trimmedKey !== '' && entries.some(e => e.key === trimmedKey);
+    const existing = trimmedKey === '' ? undefined : entries.find(e => e.key === trimmedKey);
+    const willReplace = existing !== undefined;
+    // 印を返さない古い読み上げモジュールでは、チェックを出さない
+    const targetsSupported = entries.every(e => e.irodori !== undefined);
+    const addTargets = newTargets ?? { irodori: existing?.irodori ?? true, fish: existing?.fish ?? true };
 
     const saveFailedText = () => t('tts.dictionary.saveFailed', '辞書を保存できませんでした');
     const addErrorText = (err: unknown) => {
@@ -126,16 +159,30 @@ const ReadingDictionaryModalBody: React.FC<Props> = ({ onClose, backendUrl, uiCa
         setSaving(true);
         setError('');
         try {
-            const list = await addReadingDictionaryEntry(backendUrl, trimmedKey, trimmedReading);
+            const list = await addReadingDictionaryEntry(backendUrl, trimmedKey, trimmedReading, newTargets ?? {});
             setEntries(list);
             setNewKey('');
             setNewReading('');
+            setNewTargets(null);
             keyInputRef.current?.focus();
             // 新しい登録は一覧の末尾に入るので、描画後に末尾まで送る。
             if (isNew) requestAnimationFrame(() => listEndRef.current?.scrollIntoView?.({ block: 'nearest' }));
         } catch (err) {
             console.error('[ReadingDictionaryModal] add failed:', err);
             setError(addErrorText(err));
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const handleTargetToggle = async (entry: ReadingDictionaryEntry, target: keyof ReadingDictionaryTargets, checked: boolean) => {
+        setSaving(true);
+        setError('');
+        try {
+            setEntries(await addReadingDictionaryEntry(backendUrl, entry.key, entry.reading, { [target]: checked }));
+        } catch (err) {
+            console.error('[ReadingDictionaryModal] target change failed:', err);
+            setError(saveFailedText());
         } finally {
             setSaving(false);
         }
@@ -212,6 +259,15 @@ const ReadingDictionaryModalBody: React.FC<Props> = ({ onClose, backendUrl, uiCa
                                 {t('tts.dictionary.add', '追加')}
                             </Button>
                         </div>
+                        {targetsSupported && (
+                            <TargetChecks
+                                value={addTargets}
+                                onToggle={(target, checked) => setNewTargets({ ...addTargets, [target]: checked })}
+                                disabled={saving}
+                                name={t('tts.dictionary.add', '追加')}
+                                className="gap-4"
+                            />
+                        )}
                         {willReplace && (
                             <p className="text-xs text-fg-muted">{t('tts.dictionary.replaceNotice', '登録済みの読み仮名を置き換えます')}</p>
                         )}
@@ -238,7 +294,7 @@ const ReadingDictionaryModalBody: React.FC<Props> = ({ onClose, backendUrl, uiCa
                         </Button>
                     </div>
                     <p className="text-xs text-fg-muted">
-                        {t('tts.dictionary.hint', '読み上げのとき、登録した文字列を読み仮名に置き換えて送ります。長い文字列が優先されます。')}
+                        {t('tts.dictionary.hint', '読み上げのとき、登録した文字列を読み仮名に置き換えて送ります。長い文字列が優先されます。置き換えは、チェックを付けた読み上げにだけ使います。')}
                     </p>
                     <div className="flex items-center gap-3 px-2 text-xs text-fg-muted">
                         <input
@@ -282,6 +338,15 @@ const ReadingDictionaryModalBody: React.FC<Props> = ({ onClose, backendUrl, uiCa
                                     />
                                     <span className="flex-1 min-w-0 text-sm text-fg break-all">{entry.key}</span>
                                     <span className="flex-1 min-w-0 text-sm text-fg-muted break-all">{entry.reading}</span>
+                                    {entry.irodori !== undefined && (
+                                        <TargetChecks
+                                            value={{ irodori: entry.irodori, fish: entry.fish ?? false }}
+                                            onToggle={(target, checked) => void handleTargetToggle(entry, target, checked)}
+                                            disabled={saving}
+                                            name={entry.key}
+                                            className="flex-col gap-0.5"
+                                        />
+                                    )}
                                     <span className="w-20 shrink-0 flex justify-end">
                                         <IconButton
                                             size="sm"

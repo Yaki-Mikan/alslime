@@ -19,7 +19,7 @@ import {
 } from '../../../api/comfyui';
 import { CharacterApiServiceFields } from '../apiservice/CharacterApiServiceFields';
 import { normalizeApiService, normalizeImageBackend } from '../apiservice/services';
-import { useApiReferenceDisabledNote } from '../apiservice/useApiReferenceSupport';
+import { useApiReferenceNotes } from '../apiservice/useApiReferenceSupport';
 import type { CharacterTagInfo } from '../../../api/files';
 import { createComfyUIText } from '../i18n';
 import type { I18NCatalog } from '../../../api/i18n';
@@ -69,8 +69,8 @@ interface Props {
     apiService?: ApiServiceId;
     // 参照画像の登録・削除に使うキャラ設定フォルダ名。無ければ参照画像欄を出さない。
     characterDirName?: string;
-    // 参照画像が使えないモデルのときの注記（無効表示）。指定が無ければこのセクションが判定する。
-    referenceDisabledNote?: string;
+    // 参照画像が使えないモデルのときの注記（登録・編集はできる）。指定が無ければこのセクションが判定する。
+    referenceUnsupportedNote?: string;
     // 変わるたびに参照画像の可否を読み直す印（使用モデルの切り替え後など）。
     referenceRefreshKey?: unknown;
     // 参照画像の登録・削除のあと、親が設定を読み直すための口。
@@ -107,7 +107,7 @@ export const IntegratedCharacterSection: React.FC<Props> = ({
     imageBackend,
     apiService,
     characterDirName,
-    referenceDisabledNote,
+    referenceUnsupportedNote,
     referenceRefreshKey,
     onReloadConfig,
     danbooruTagFormat,
@@ -136,10 +136,10 @@ export const IntegratedCharacterSection: React.FC<Props> = ({
     }, [imageBackend, apiService, backendUrl]);
     const apiConfig = config.apiService?.[service] ?? emptyCharacterApiServiceConfig();
     // 親から注記が来なければ、全体の設定で選ばれている使用モデルで参照画像の可否を判定する。
-    const autoReferenceNote = useApiReferenceDisabledNote(backendUrl, service, tab === 'api' && referenceDisabledNote === undefined, uiCatalog, {
+    const autoReferenceNotes = useApiReferenceNotes(backendUrl, service, tab === 'api' && referenceUnsupportedNote === undefined, uiCatalog, {
         refreshKey: referenceRefreshKey,
     });
-    const effectiveReferenceNote = referenceDisabledNote ?? autoReferenceNote;
+    const effectiveReferenceNote = referenceUnsupportedNote ?? autoReferenceNotes.unsupported;
     const updateApiConfig = useCallback((next: typeof apiConfig) => {
         onUpdateConfig('apiService', { ...(config.apiService ?? {}), [service]: next });
     }, [config.apiService, service, onUpdateConfig]);
@@ -497,7 +497,8 @@ export const IntegratedCharacterSection: React.FC<Props> = ({
                                     await deleteCharacterReferenceImage(backendUrl, characterDirName, service, id);
                                     await onReloadConfig?.();
                                 },
-                                disabledNote: effectiveReferenceNote,
+                                unsupportedNote: effectiveReferenceNote,
+                                costumeNote: autoReferenceNotes.costumeUnsupported,
                             } : undefined}
                         />
                     ) : (<>

@@ -25,12 +25,13 @@ import {
     getTTSConfig,
     resolveAuthedAudioUrl,
     releaseAuthedAudioUrl,
+    releaseSessionAudio,
     startTTSRead,
     ttsChunkAudioPath,
     ttsFinalAudioPath,
     ttsTurnKey,
 } from '../../api/tts';
-import type { TTSAudioIndex, TTSConfig, TTSPresetVoiceDesign } from '../../api/tts';
+import type { TTSAudioIndex, TTSConfig, TTSPresetVoiceDesign, TTSPresetVoiceDesignV5 } from '../../api/tts';
 import { fetchJobs } from '../../api/jobs';
 import { TTSPlaybackController } from '../../lib/ttsPlayer';
 
@@ -146,6 +147,20 @@ type PendingPlayback =
 const readTargetsOverlap = (aMessageId: string, aTurnId: string | undefined, bMessageId: string, bTurnId: string | undefined) =>
     aMessageId === bMessageId && (!aTurnId || !bTurnId || aTurnId === bTurnId);
 
+// 合成の直前に、読み上げのモデルの世代（v4 / v5）が計画を作ったときと変わっていた
+// ときの失敗（本体が返す文言キー）。
+const TTS_MODEL_GENERATION_CHANGED = 'error.ttsModelGenerationChanged';
+
+// ttsFailureNotice は生成の失敗をどう知らせるかを決める。
+// モデルの世代が切り替わっていた失敗は、読み上げ直せば直るため専用の案内にする。
+// それ以外は、サーバーが返した理由を添えた汎用の案内にする。
+export function ttsFailureNotice(error?: string): { reason: string; detail?: string } {
+    if (error === TTS_MODEL_GENERATION_CHANGED) {
+        return { reason: 'modelGenerationChanged' };
+    }
+    return { reason: 'generationFailed', detail: error };
+}
+
 export function useTTSReading(
     backendUrl: string,
     sessionId: string | null,
@@ -153,6 +168,8 @@ export function useTTSReading(
     // 読み上げ開始時に同梱する会話設定側VoiceDesign（キーはキャラクター名。要件6.5）。
     getPresetVoiceDesign?: () => Record<string, TTSPresetVoiceDesign> | undefined,
     getPlaylist?: () => TTSPlaylistEntry[],
+    // 同じく同梱する、v5 のモデル用の会話設定側の声の説明（キーはキャラクター名）。
+    getPresetVoiceDesignV5?: () => Record<string, TTSPresetVoiceDesignV5> | undefined,
 ): TTSReadingState {
     const [index, setIndex] = useState<TTSAudioIndex | null>(null);
     const [activeKeys, setActiveKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -347,7 +364,8 @@ export function useTTSReading(
             if (status.status === 'completed' || status.status === 'error' || status.status === 'canceled') {
                 // 生成中の失敗は、何も出さずにボタンが戻るだけだと理由が分からないため知らせる
                 if (status.status === 'error') {
-                    showNotice(job.targetKey, 'generationFailed', status.error, FAILURE_NOTICE_MS);
+                    const failure = ttsFailureNotice(status.error);
+                    showNotice(job.targetKey, failure.reason, failure.detail, FAILURE_NOTICE_MS);
                 }
                 finishJob(jobId, status.status);
                 return;
@@ -431,6 +449,7 @@ export function useTTSReading(
                 messageId,
                 turnId,
                 presetVoiceDesign: getPresetVoiceDesign?.(),
+                presetVoiceDesignV5: getPresetVoiceDesignV5?.(),
             });
             if (disposedRef.current || sessionEpochRef.current !== sessionEpoch) return;
             if (res.empty) {
@@ -510,7 +529,7 @@ export function useTTSReading(
                 syncJobState();
             }
         }
-    }, [backendUrl, sessionId, enabled, isReadBlocked, isPlayingNow, trackJob, showNotice, getPresetVoiceDesign, syncJobState]);
+    }, [backendUrl, sessionId, enabled, isReadBlocked, isPlayingNow, trackJob, showNotice, getPresetVoiceDesign, getPresetVoiceDesignV5, syncJobState]);
 
     const cancel = useCallback((targetKey: string) => {
         for (const pending of startingReadsRef.current.values()) {
@@ -872,6 +891,8 @@ export function useTTSReading(
             stopPlayers();
             if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
             stopFinal();
+            // 再生を全て止めた後に、この会話の音声を手放す。
+            if (sessionId) releaseSessionAudio(backendUrl, sessionId);
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [backendUrl, sessionId, enabled]);

@@ -12,6 +12,7 @@ import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, FileText, Loader2
 import { CodeEditor } from '../../common/CodeEditor';
 import { ConfirmDialog } from '../../ConfirmDialog';
 import { ResearchPickerModal } from './ResearchPickerModal';
+import { ResearchSettingBadge } from './ResearchSettingBadge';
 import { TemplateEditModal } from './TemplateEditModal';
 import { Badge, Button, IconButton, Segmented, Select, TextArea, TextField, cn } from '../../ui';
 import { useConfigGenJob } from '../../../hooks/useConfigGenJob';
@@ -384,6 +385,7 @@ export const AiCreatePanel: React.FC<AiCreatePanelProps> = ({ active, backendUrl
         }
         // 会話設定の選択肢の控えを捨てる（作ったファイルがすぐ一覧に出るように）
         invalidateSSRPOptionsCache();
+        refreshMemoList();
         try {
             const c = await getConfigFile(backendUrl, result.categoryId, result.dirName, result.fileName);
             setResultContent(c);
@@ -498,6 +500,25 @@ export const AiCreatePanel: React.FC<AiCreatePanelProps> = ({ active, backendUrl
         proceed();
     };
 
+    const openMemoSetting = (memo: ResearchMemoEntry) => {
+        const setting = memo.setting;
+        if (!setting) return;
+        const apply = async () => {
+            try {
+                const content = await getConfigFile(backendUrl, setting.categoryId, setting.dirName, setting.fileName);
+                onOpenInEditor(setting, content);
+            } catch {
+                showToast(t(CONFIG_GEN_I18N_KEYS.resultLoadFailed));
+                refreshMemoList();
+            }
+        };
+        if (memoDirty && researchTarget) {
+            setConfirm({ kind: 'memoSwitch', apply: () => { void apply(); } });
+            return;
+        }
+        void apply();
+    };
+
     const openMemo = (memo: ResearchMemoEntry) => {
         const apply = async () => {
             try {
@@ -595,7 +616,19 @@ export const AiCreatePanel: React.FC<AiCreatePanelProps> = ({ active, backendUrl
         ? memoList.find(m => m.dirName === researchTarget.dirName && m.characterName === researchTarget.characterName)
         : undefined;
     const categoryLabel = (id: string) => resolveMessage(uiCatalog, `configEditor.category.${id}`, categories.find(c => c.id === id)?.label || id);
-    const elapsedBadge = <Badge tone="warn">{formatText(t(MATERIAL_I18N_KEYS.genElapsed), { time: formatElapsed(state.elapsedSeconds) })}</Badge>;
+    const runningModelLabel = ai.models.find(model => model.id === state.model)?.name || state.model;
+    const executionDetails = runningModelLabel && (
+        <span className="text-xs text-fg-muted break-all flex flex-wrap gap-x-3 gap-y-1">
+            <span>{formatLabelValue(uiCatalog, t(CONFIG_GEN_I18N_KEYS.model), runningModelLabel)}</span>
+            <span>{formatLabelValue(uiCatalog, t(CONFIG_GEN_I18N_KEYS.runningThinking), state.thinkingLevel || t(CONFIG_GEN_I18N_KEYS.thinkingDefault))}</span>
+        </span>
+    );
+    const elapsedBadge = (
+        <span className="flex flex-wrap items-center gap-2 min-w-0">
+            <Badge tone="warn">{formatText(t(MATERIAL_I18N_KEYS.genElapsed), { time: formatElapsed(state.elapsedSeconds) })}</Badge>
+            {executionDetails}
+        </span>
+    );
     const phaseIndex = steps.indexOf(phase);
 
     const confirmMeta = confirm ? (
@@ -744,13 +777,14 @@ export const AiCreatePanel: React.FC<AiCreatePanelProps> = ({ active, backendUrl
                 type="button"
                 disabled={running}
                 aria-haspopup="dialog"
-                onClick={() => setMemoPickerOpen(true)}
+                onClick={() => { refreshMemoList(); setMemoPickerOpen(true); }}
                 className="flex-1 min-w-0 h-9 px-2.5 flex items-center gap-2 rounded-ui bg-surface border border-line-strong text-fg text-sm text-left outline-none focus:border-accent disabled:opacity-50"
             >
                 <FileText size={14} className="shrink-0 text-fg-muted" />
                 <span className={cn('flex-1 truncate', !currentMemo && 'text-fg-muted')}>
                     {currentMemo ? currentMemo.fileName : t(MATERIAL_I18N_KEYS.genMemoPick)}
                 </span>
+                {currentMemo && <ResearchSettingBadge memo={currentMemo} t={t} />}
                 <ChevronDown size={14} className="shrink-0 text-fg-muted" />
             </button>
             <IconButton
@@ -981,6 +1015,7 @@ export const AiCreatePanel: React.FC<AiCreatePanelProps> = ({ active, backendUrl
                     </span>
                     {(running || state.progress.length > 0) && <span className="text-xs font-mono text-fg-muted">{formatElapsed(state.elapsedSeconds)}</span>}
                 </button>
+                {!running && executionDetails && <div className="px-4 py-2">{executionDetails}</div>}
                 {progressOpen && (
                 <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 flex flex-col gap-1.5">
                     {state.progress.length === 0 && !errorText && (
@@ -1035,6 +1070,7 @@ export const AiCreatePanel: React.FC<AiCreatePanelProps> = ({ active, backendUrl
                 memos={memoList}
                 current={currentMemo}
                 onSelect={openMemo}
+                onOpenSetting={openMemoSetting}
                 onRequestDelete={memo => setConfirm({ kind: 'deleteMemo', memo })}
             />
 

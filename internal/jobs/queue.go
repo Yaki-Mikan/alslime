@@ -31,6 +31,7 @@ type Job struct {
 	Payload       any    // 実行用データ。API には出さない。
 	Result        string // 実行結果本文。API 一覧には出さない。
 	Model         string
+	ThinkingLevel string
 	SessionTime   any
 	ErrorType     string
 	ActionChoices []string // 行動選択肢（支援者向け）。API 一覧には出さない。
@@ -111,17 +112,18 @@ func (q *Queue) Add(spec Spec) AddResult {
 	q.cleanupLocked(q.now())
 	nowMs := q.now().UnixMilli()
 	job := &Job{
-		JobID:     q.newID(),
-		Type:      spec.Type,
-		Kind:      spec.Kind,
-		Label:     spec.Label,
-		SessionID: spec.SessionID,
-		DedupeKey: spec.DedupeKey,
-		Status:    StatusPending,
-		Model:     spec.Model,
-		Payload:   spec.Payload,
-		CreatedAt: nowMs,
-		UpdatedAt: nowMs,
+		JobID:         q.newID(),
+		Type:          spec.Type,
+		Kind:          spec.Kind,
+		Label:         spec.Label,
+		SessionID:     spec.SessionID,
+		DedupeKey:     spec.DedupeKey,
+		Status:        StatusPending,
+		Model:         spec.Model,
+		ThinkingLevel: spec.ThinkingLevel,
+		Payload:       spec.Payload,
+		CreatedAt:     nowMs,
+		UpdatedAt:     nowMs,
 	}
 	q.jobs[job.JobID] = job
 	id := job.JobID
@@ -214,29 +216,6 @@ func (q *Queue) Cancel(jobID string) bool {
 	j.Payload = nil
 	j.UpdatedAt = q.now().UnixMilli()
 	return true
-}
-
-// CancelProcessing は処理中ジョブへ中断要求を出す。
-// /api/abort 用。pending は消さず、現に走っているものだけを止める。
-func (q *Queue) CancelProcessing() int {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	count := 0
-	nowMs := q.now().UnixMilli()
-	for _, j := range q.jobs {
-		if j.Status != StatusProcessing {
-			continue
-		}
-		if j.cancel != nil {
-			j.cancel()
-		}
-		j.Status = StatusCanceled
-		j.Err = i18n.KeyJobCanceledByUser
-		j.Payload = nil
-		j.UpdatedAt = nowMs
-		count++
-	}
-	return count
 }
 
 // Cleanup は終端から retention を過ぎたジョブを削除する。
@@ -430,7 +409,7 @@ func applyRunnerResult(job *Job, result Result) {
 	}
 }
 
-// activeBySessionLocked は sessionID のチャット系（chat / regenerate）pending/processing
+// activeBySessionLocked は sessionID のチャット系（chat / regenerate / summarize）pending/processing
 // ジョブを返す（ロック前提）。
 //
 // 同セッション排他はチャット同士に限る。画像系・TTS は DedupeKey（TURN 単位）で
@@ -450,7 +429,7 @@ func (q *Queue) activeBySessionLocked(sessionID string) *Job {
 
 // isChatType は同セッション排他の対象となるチャット系種別かを返す。
 func isChatType(t Type) bool {
-	return t == TypeChat || t == TypeRegenerate
+	return t == TypeChat || t == TypeRegenerate || t == TypeSummarize
 }
 
 func (q *Queue) activeByDedupeKeyLocked(key string) *Job {

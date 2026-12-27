@@ -6,6 +6,7 @@ import { listSSRPAllPresets } from '../../../api/datetime-presets';
 import { getGlobalSettings, updateGlobalSettings } from '../../../api/global-settings';
 import { fetchProcessLimits, updateProcessLimits, type ProcessLimits } from '../../../api/jobs';
 import type { ApiProviderInstructionTarget } from '../../../api/api-providers';
+import { ANTIGRAVITY_READ_METHODS, normalizeAntigravityReadMethod, type AntigravityReadMethod } from '../../../constants/antigravity';
 import { modelDisplayLabel, modelProviderOf, type Model, type ModelProvider } from '../../../hooks/useChat';
 import { MODEL_PROVIDERS, openAICompatLabel, providerLabel, providerOptions, providerRecord } from '../../../constants/providers';
 import {
@@ -41,6 +42,8 @@ interface AiDraft {
     museContributorMode: boolean;
     /** Muse Code の応答をファイルで受け取るか（既定 OFF = 標準出力） */
     museResponseViaFile: boolean;
+    /** Antigravity へ設定を渡すときの読み込みツールの方式 */
+    antigravityReadMethod: AntigravityReadMethod;
 }
 
 // AI ごとの欄は constants/providers.ts の正本の並びから作る（AI を足すときにここを書き換えない）
@@ -51,6 +54,12 @@ const COMFYUI_LIMIT_MAX = 4;
 
 // 種別ごとの同時実行数の欄。並びは constants/providers.ts と同じ（API の名前は表示時に文言表から引く）
 const LIMIT_KINDS: { key: ModelProvider }[] = MODEL_PROVIDERS.map(key => ({ key }));
+
+const READ_METHOD_LABELS: Record<AntigravityReadMethod, string> = {
+    read_file: SETTINGS_I18N_KEYS.antigravityReadMethodReadFile,
+    view_file: SETTINGS_I18N_KEYS.antigravityReadMethodViewFile,
+    alslime_tool: SETTINGS_I18N_KEYS.antigravityReadMethodAlslimeTool,
+};
 
 const toInt = (value: string) => parseInt(value, 10) || 1;
 
@@ -101,6 +110,7 @@ export const AiSection = React.forwardRef<SectionHandle, AiSectionProps>(
                     limits,
                     museContributorMode: global.museContributorMode === true,
                     museResponseViaFile: global.museResponseMode === 'file',
+                    antigravityReadMethod: normalizeAntigravityReadMethod(global.antigravityReadMethod),
                 };
                 setPresets(presetNames);
                 setSaved(initial);
@@ -126,6 +136,7 @@ export const AiSection = React.forwardRef<SectionHandle, AiSectionProps>(
                 if (changed(draft.defaultModels, saved.defaultModels)) updates.defaultModels = draft.defaultModels;
                 if (draft.museContributorMode !== saved.museContributorMode) updates.museContributorMode = draft.museContributorMode;
                 if (draft.museResponseViaFile !== saved.museResponseViaFile) updates.museResponseMode = draft.museResponseViaFile ? 'file' : 'stdout';
+                if (draft.antigravityReadMethod !== saved.antigravityReadMethod) updates.antigravityReadMethod = draft.antigravityReadMethod;
                 if (Object.keys(updates).length > 0) {
                     try {
                         await updateGlobalSettings(BACKEND_URL, updates);
@@ -136,6 +147,7 @@ export const AiSection = React.forwardRef<SectionHandle, AiSectionProps>(
                             defaultModels: draft.defaultModels,
                             museContributorMode: draft.museContributorMode,
                             museResponseViaFile: draft.museResponseViaFile,
+                            antigravityReadMethod: draft.antigravityReadMethod,
                         };
                     } catch {
                         failed.push(t(SETTINGS_I18N_KEYS.aiModelLabel));
@@ -216,6 +228,13 @@ export const AiSection = React.forwardRef<SectionHandle, AiSectionProps>(
                             />
                         </SettingRow>
                     ))}
+                    <SettingRow title={t(SETTINGS_I18N_KEYS.antigravityReadMethod)} description={t(SETTINGS_I18N_KEYS.antigravityReadMethodDescription)}>
+                        <Select
+                            value={draft.antigravityReadMethod}
+                            onChange={(value) => setDraft({ ...draft, antigravityReadMethod: normalizeAntigravityReadMethod(value) })}
+                            options={ANTIGRAVITY_READ_METHODS.map(method => ({ value: method, label: t(READ_METHOD_LABELS[method]) }))}
+                        />
+                    </SettingRow>
                     <SettingRow
                         title={t(SETTINGS_I18N_KEYS.museContributorModeLabel)}
                         description={t(SETTINGS_I18N_KEYS.museContributorModeDescription)}

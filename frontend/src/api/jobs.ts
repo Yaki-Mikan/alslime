@@ -7,7 +7,7 @@ import type { ModelProvider } from '../constants/providers';
 
 export interface Job {
     jobId: string;
-    type: 'chat' | 'regenerate' | 'tag-judge' | 'image-generate' | 'image-analyze' | 'image-render' | 'config-generate' | 'tts';
+    type: 'chat' | 'regenerate' | 'summarize' | 'tag-judge' | 'image-generate' | 'image-analyze' | 'image-render' | 'config-generate' | 'tts';
     kind: ModelProvider | 'tts' | 'comfyui';
     label: string;
     sessionId?: string | null;

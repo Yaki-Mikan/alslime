@@ -2,6 +2,7 @@ package coreapi
 
 import (
 	"strconv"
+	"strings"
 
 	"alslime/internal/domain/models"
 	"alslime/internal/i18n"
@@ -31,6 +32,42 @@ type ImageGeneratePayload struct {
 	AITags       map[string]string `json:"aiTags,omitempty"`
 	DirectTags   map[string]string `json:"directTags,omitempty"`
 	SelectedKeys map[string]string `json:"selectedKeys,omitempty"`
+	// UseStoredAnalysis は、保持済みの AI 分析結果を使う前提で、分析 AI の枠ではなく生成の
+	// 枠に積んだことを表す。分析段は保持が無くても分析 AI を呼ばず
+	// i18n.KeyErrorImageAnalysisMissing を返し、受け側が分析 AI の枠で積み直す。
+	UseStoredAnalysis bool `json:"useStoredAnalysis,omitempty"`
+}
+
+// ImageGenerateSpec は画像生成の受付ジョブ（統合ジョブ、分離モードでは分析ジョブ）の Spec を
+// 組み立てる。in-process とサイドカーの受付、および分析 AI の枠での積み直しで同じ Spec に
+// なるようここに置く。kind は分析 AI の枠、保持済みの分析結果を使うなら生成の枠。
+func ImageGenerateSpec(payload ImageGeneratePayload, split bool, kind models.Kind) jobs.Spec {
+	spec := jobs.Spec{
+		Type:      jobs.TypeImageGen,
+		Kind:      kind,
+		Label:     i18n.KeyLabelImageGeneration,
+		SessionID: payload.SessionID,
+		DedupeKey: ImageGenDedupeKey(payload.SessionID, payload.MessageID, payload.TurnID, payload.TurnIndex),
+		Payload:   payload,
+	}
+	if split {
+		spec.Type = jobs.TypeImageAnalyze
+		spec.Label = i18n.KeyLabelImageAnalysis
+	}
+	return spec
+}
+
+// ImageAnalysisTurnKey は AI 分析結果の保持ファイルでのチャットバブルの鍵を返す。TURN ID を
+// 優先し、無ければ TURN 番号に "#" を付けて TURN ID と取り違えないようにする。どちらも無ければ
+// メッセージ全体（空文字）。保持を書く画像生成側と、受付で保持の有無を見る本体側で共用する。
+func ImageAnalysisTurnKey(turnID string, turnIndex *int) string {
+	if turnID != "" {
+		return turnID
+	}
+	if turnIndex != nil {
+		return "#" + strconv.Itoa(*turnIndex)
+	}
+	return ""
 }
 
 // ImageGenDedupeKey は ImageGen ジョブの重複投入判定キーを組み立てる。
@@ -56,6 +93,32 @@ const (
 	// ImageBackendAPI は外部の画像生成 API サービス（NovelAI 等）への送信。
 	ImageBackendAPI = "api"
 )
+
+// 保持した AI 分析結果の区分。分析の指示が違うものを取り違えないよう、画像生成 API サービスでは
+// モデルの世代でも分ける。生成ジョブの同時実行枠の振り分けには使わない（枠は生成方式で決める）。
+const (
+	ImageAnalysisSideComfyUI = ImageBackendComfyUI
+	// ImageAnalysisSideAPI は V4.5 以外の画像生成 API サービス用。モデルで分けていなかった頃の
+	// 保持と同じ名前なので、その保持もここで読まれる。
+	ImageAnalysisSideAPI = ImageBackendAPI
+	// ImageAnalysisSideAPIV45 は NovelAI の V4.5 用。
+	ImageAnalysisSideAPIV45 = "api_v4_5"
+)
+
+// novelAIV45ModelPrefix は NovelAI の V4.5 のモデル ID の先頭。
+const novelAIV45ModelPrefix = "nai-diffusion-4-5-"
+
+// ImageAnalysisSide は、生成方式と使用モデルから保持の区分を返す。モデルの一覧を持たない本体側と
+// 画像生成側の両方が使うため、モデル ID の文字列だけで決める（空・未知は既定の V5 と同じ区分）。
+func ImageAnalysisSide(backend, model string) string {
+	if backend != ImageBackendAPI {
+		return ImageAnalysisSideComfyUI
+	}
+	if strings.HasPrefix(strings.TrimSpace(model), novelAIV45ModelPrefix) {
+		return ImageAnalysisSideAPIV45
+	}
+	return ImageAnalysisSideAPI
+}
 
 // ImageRenderPayload は分析済みの画像生成要求（生成ジョブの Payload）。
 //
@@ -91,12 +154,20 @@ type ImageRenderPayload struct {
 	// PersonsTag は画面全体側の人数タグ（1girl, 1boy 等）。
 	Persons    []ImagePerson `json:"persons,omitempty"`
 	PersonsTag string        `json:"personsTag,omitempty"`
+	// NoPersons は、分析の結果として誰も描かない場面であることを表す。人物が空なだけのとき
+	//（人物の情報が無い）と区別し、生成段が話し手のキャラクターを足さないようにする。
+	NoPersons bool `json:"noPersons,omitempty"`
+	// Situation は画面全体側の場面の文（誰が誰に何をしている場面か）。API サービス生成で使う。
+	Situation string `json:"situation,omitempty"`
 	// Warnings は分析段で出た利用者向けの注意（i18n キー）。生成結果の警告に合流する。
 	Warnings []string `json:"warnings,omitempty"`
 	// SoundEffects は分析段の検査を通った効果音。SoundEffectsStatus はその判定結果の種別
 	//（ImageSoundEffects*。空は判定なし）。API サービス生成で使う。ComfyUI では空。
 	SoundEffects       []ImageSoundEffect `json:"soundEffects,omitempty"`
 	SoundEffectsStatus string             `json:"soundEffectsStatus,omitempty"`
+	// OutfitState は分析段で読んだ対象キャラの服装の今の状態（ComfyUI 連携で使う。
+	// API サービスでは人物ごとに Persons 側が持つ）。
+	OutfitState string `json:"outfitState,omitempty"`
 }
 
 // ImageSoundEffect は絵に描く効果音 1 個分。
@@ -123,8 +194,12 @@ type ImagePerson struct {
 	Kind string `json:"kind"`
 	// CharacterDir はキャラ設定ディレクトリ名（Kind が character のとき）。
 	CharacterDir string `json:"characterDir,omitempty"`
-	// DisplayName は判定 AI が出した名前。未登録の人物はこれだけを人物プロンプトに使う。
+	// DisplayName は判定 AI が出した名前。未登録の人物は、Alias が無ければこれを人物プロンプトに使う。
 	DisplayName string `json:"displayName"`
+	// Alias はプロンプトの中での呼び方。Gender は未登録の人物の性別か、会話の中で設定から変わった性別
+	//（空なら設定の性別を使う）。どちらも古い分析済み要求には無く空になる。
+	Alias  string `json:"alias,omitempty"`
+	Gender string `json:"gender,omitempty"`
 	// Tags / SelectedKeys は人物に紐づく区分（表情・体位・行動・身体状態・服装）の解決結果。
 	Tags         map[string]string `json:"tags,omitempty"`
 	SelectedKeys map[string]string `json:"selectedKeys,omitempty"`
@@ -132,6 +207,11 @@ type ImagePerson struct {
 	NegativePrompts []string `json:"negativePrompts,omitempty"`
 	// Interaction は人物間の相互作用タグ（source#hug / target#hug 等）。
 	Interaction string `json:"interaction,omitempty"`
+	// Position は判定 AI が出した位置の文。PositionCell は画面上の位置のマス目（A1〜E5）。
+	// OutfitState は服装の今の状態（着崩れなど）。どれも古い分析結果には無く空になる。
+	Position     string `json:"position,omitempty"`
+	PositionCell string `json:"positionCell,omitempty"`
+	OutfitState  string `json:"outfitState,omitempty"`
 }
 
 // 登場人物の種別。

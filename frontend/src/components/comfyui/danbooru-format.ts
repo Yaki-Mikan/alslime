@@ -29,11 +29,12 @@ export function formatIdentityForComfyUI(value: string, format: DanbooruTagForma
 }
 
 /**
- * API サービス（NovelAI）の送信時変換と同じ規則（括弧のエスケープを外し、_ を半角スペースへ）。
+ * API サービス（NovelAI）の送信時変換と同じ規則（括弧のエスケープと括弧の前後の円記号を外し、_ を半角スペースへ）。
  * 画面の出力表示に使う。
  */
 export function formatForApiService(value: string): string {
     return value
+        .replace(/[\u00a5\uffe5]*([()])[\u00a5\uffe5]*/g, '$1')
         .split(',')
         .map((part) => part.replace(/\\+([()])/g, '$1').replace(/_/g, ' ').replace(/[ \t]{2,}/g, ' ').trim())
         .filter(Boolean)

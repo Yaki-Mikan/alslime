@@ -214,7 +214,13 @@ func integrityWarnings(entries []PlanEntry, exists func(string) bool) []Warning 
 		exists(config.ComfyUIDirectiveNaturalShortFile) || exists(config.ComfyUIDirectiveNaturalThirdShortFile) ||
 		exists(config.ComfyUIDirectiveAPIDanbooruFile) || exists(config.ComfyUIDirectiveAPINaturalFile) ||
 		exists(config.ComfyUIDirectiveAPIDanbooruThirdFile) || exists(config.ComfyUIDirectiveAPINaturalThirdFile) ||
-		exists(config.ComfyUIDirectiveAPINaturalShortFile) || exists(config.ComfyUIDirectiveAPINaturalThirdShortFile)
+		exists(config.ComfyUIDirectiveAPINaturalShortFile) || exists(config.ComfyUIDirectiveAPINaturalThirdShortFile) ||
+		exists(config.ComfyUIDirectiveAPIV5DanbooruFile) || exists(config.ComfyUIDirectiveAPIV5NaturalFile) ||
+		exists(config.ComfyUIDirectiveAPIV5DanbooruThirdFile) || exists(config.ComfyUIDirectiveAPIV5NaturalThirdFile) ||
+		exists(config.ComfyUIDirectiveAPIV5NaturalShortFile) || exists(config.ComfyUIDirectiveAPIV5NaturalThirdShortFile) ||
+		exists(config.ComfyUIDirectiveAPIV45DanbooruFile) || exists(config.ComfyUIDirectiveAPIV45NaturalFile) ||
+		exists(config.ComfyUIDirectiveAPIV45DanbooruThirdFile) || exists(config.ComfyUIDirectiveAPIV45NaturalThirdFile) ||
+		exists(config.ComfyUIDirectiveAPIV45NaturalShortFile) || exists(config.ComfyUIDirectiveAPIV45NaturalThirdShortFile)
 	profileExists := exists(config.ComfyUIProfileDir)
 	if hasProfile && !hasDirective && !directiveExists {
 		warnings = append(warnings, Warning{Key: WarnProfileWithoutDirective})

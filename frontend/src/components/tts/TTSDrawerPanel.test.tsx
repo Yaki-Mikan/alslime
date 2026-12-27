@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import * as api from '../../api/tts';
 import { TTSDrawerPanel } from './TTSDrawerPanel';
@@ -11,6 +11,7 @@ const config: api.TTSConfig = {
   narratorEnabled: false, narratorVoiceId: '', autoReadEnabled: false, autoReadPlaybackEnabled: false,
   stopButtonEnabled: true, autoAdvanceEnabled: false, emojiStyleEnabled: false,
   speed: 1, cfgScaleCaption: 1, cfgScaleSpeaker: 1, numSteps: 40, chunkSilenceSeconds: 0, turnGapSeconds: 0,
+  cfgScaleVoice: 3, cfgScaleStyle: 5, modelGeneration: '', modelVoiceCaptionSupported: true,
   turnSplitChars: 100, playbackStartChunkCount: 1, responseFormat: 'wav', sequentialPlayback: true, saveMergedAudio: false,
 };
 
@@ -44,4 +45,17 @@ it('設定を読めなかったときは読み仮名辞書ボタンを出さな�
   fireEvent.click(screen.getByRole('button', { name: '音声読み上げ' }));
   expect(await screen.findByText('設定を読み込めませんでした')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '読み仮名辞書' })).toBeNull();
+});
+
+it('選んでいる種類で声の一覧を取り、古いモジュールでは種類を付けない', async () => {
+  const old = render(<TTSDrawerPanel backendUrl="" />);
+  fireEvent.click(screen.getByRole('button', { name: '音声読み上げ' }));
+  await waitFor(() => expect(api.fetchTTSVoices).toHaveBeenCalledWith('', undefined));
+  old.unmount();
+  vi.mocked(api.fetchTTSVoices).mockClear();
+  vi.mocked(api.getTTSConfig).mockResolvedValue({ ...config, provider: 'fishLocal', availableProviders: ['irodori', 'fishLocal'] });
+  render(<TTSDrawerPanel backendUrl="" />);
+  fireEvent.click(screen.getByRole('button', { name: '音声読み上げ' }));
+  await waitFor(() => expect(api.fetchTTSVoices).toHaveBeenCalledWith('', 'fishLocal'));
+  expect(api.fetchTTSVoices).toHaveBeenCalledTimes(1);
 });

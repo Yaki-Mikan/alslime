@@ -20,6 +20,7 @@ import {
 } from '../../api/emotion-catalog';
 import type { EmotionCatalogEntry } from '../../api/emotion-catalog';
 import { resolveMessage, type I18NCatalog } from '../../api/i18n';
+import { showConfirm } from '../AppDialogHost';
 import { notifyCharacterImagesUpdated } from '../../lib/characterImageEvents';
 import { CHARACTER_IMAGE_I18N_KEYS, CHARACTER_IMAGE_TEXT_FALLBACK_JA, COMMON_I18N_KEYS, COMMON_TEXT_FALLBACK_JA, EMOTION_CATALOG_I18N_KEYS, EMOTION_CATALOG_TEXT_FALLBACK_JA, EMOTION_IMAGE_GEN_I18N_KEYS, EMOTION_IMAGE_GEN_TEXT_FALLBACK_JA } from '../../constants/i18n';
 import { authFetch } from '../../lib/authFetch';
@@ -307,7 +308,7 @@ export const CharacterImagePanel: React.FC<CharacterImagePanelProps> = ({
 
     // 画像削除
     const handleDelete = async () => {
-        if (!confirm(formatText(t(CHARACTER_IMAGE_I18N_KEYS.deleteConfirm), { emotion: selectedEmotion }))) return;
+        if (!(await showConfirm(formatText(t(CHARACTER_IMAGE_I18N_KEYS.deleteConfirm), { emotion: selectedEmotion })))) return;
 
         setIsLoading(true);
         setError(null);

@@ -65,8 +65,8 @@ func Register(mux *http.ServeMux, deps Deps) {
 
 // fromSessionRequest はセッションからの一時キャラクター取り込みの投入。
 type fromSessionRequest struct {
-	SessionID           string `json:"sessionId"`
-	TargetCharacter     string `json:"targetCharacter"`
+	SessionID       string `json:"sessionId"`
+	TargetCharacter string `json:"targetCharacter"`
 	// SettingTemplate は AI 用の設定ファイルテンプレート名、ManualTemplate は手動作成用の雛形名。
 	// どちらか一方を送る（両方空なら AI 用の既定）。
 	SettingTemplate     string `json:"settingTemplate,omitempty"`
@@ -164,8 +164,9 @@ const editorContentMaxRunes = 20000
 const messageMaxRunes = 4000
 
 type submitResponse struct {
-	JobID  string `json:"jobId"`
-	Status string `json:"status"`
+	ThinkingLevel string `json:"thinkingLevel"`
+	JobID         string `json:"jobId"`
+	Status        string `json:"status"`
 }
 
 type duplicateResponse struct {
@@ -175,7 +176,9 @@ type duplicateResponse struct {
 }
 
 type statusResponse struct {
+	ThinkingLevel  string                 `json:"thinkingLevel"`
 	JobID          string                 `json:"jobId"`
+	Model          string                 `json:"model"`
 	Status         string                 `json:"status"`
 	Progress       []jobsvc.ProgressEntry `json:"progress,omitempty"`
 	ElapsedSeconds int64                  `json:"elapsedSeconds"`
@@ -303,13 +306,14 @@ func enqueueWithSession(w http.ResponseWriter, deps Deps, payload configgenjobs.
 		label = i18n.KeyLabelTempCharacterImport
 	}
 	added := deps.Queue.Add(jobsvc.Spec{
-		Type:      jobsvc.TypeConfigGen,
-		Kind:      kind,
-		Label:     label,
-		SessionID: sessionID,
-		DedupeKey: dedupe,
-		Model:     payload.Model,
-		Payload:   payload,
+		Type:          jobsvc.TypeConfigGen,
+		Kind:          kind,
+		Label:         label,
+		SessionID:     sessionID,
+		DedupeKey:     dedupe,
+		Model:         payload.Model,
+		ThinkingLevel: generationThinkingLevel(payload, kind),
+		Payload:       payload,
 	})
 	if added.MaintenanceRejected {
 		apierror.Write(w, apierror.NewKey(http.StatusConflict, i18n.KeyErrorUpdateMaintenance))
@@ -323,7 +327,7 @@ func enqueueWithSession(w http.ResponseWriter, deps Deps, payload configgenjobs.
 		})
 		return
 	}
-	writeJSON(w, submitResponse{JobID: added.JobID, Status: string(jobsvc.StatusPending)})
+	writeJSON(w, submitResponse{JobID: added.JobID, Status: string(jobsvc.StatusPending), ThinkingLevel: generationThinkingLevel(payload, kind)})
 }
 
 func handleStatus(deps Deps) http.HandlerFunc {
@@ -341,7 +345,9 @@ func handleStatus(deps Deps) http.HandlerFunc {
 			}
 		}
 		res := statusResponse{
+			ThinkingLevel:  job.ThinkingLevel,
 			JobID:          job.JobID,
+			Model:          job.Model,
 			Status:         string(job.Status),
 			Progress:       deps.Queue.ProgressSince(jobID, since),
 			ElapsedSeconds: elapsedSeconds(deps, job),
@@ -432,7 +438,9 @@ func handleDeleteResearch(deps Deps) http.HandlerFunc {
 }
 
 type activeResponse struct {
+	ThinkingLevel  string `json:"thinkingLevel"`
 	Active         bool   `json:"active"`
+	Model          string `json:"model,omitempty"`
 	JobID          string `json:"jobId,omitempty"`
 	Status         string `json:"status,omitempty"`
 	ElapsedSeconds int64  `json:"elapsedSeconds,omitempty"`
@@ -447,7 +455,9 @@ func handleActive(deps Deps) http.HandlerFunc {
 				continue
 			}
 			writeJSON(w, activeResponse{
+				ThinkingLevel:  job.ThinkingLevel,
 				Active:         true,
+				Model:          job.Model,
 				JobID:          job.JobID,
 				Status:         string(job.Status),
 				ElapsedSeconds: elapsedSeconds(deps, job),
@@ -484,9 +494,11 @@ func handleSaveResearch(deps Deps) http.HandlerFunc {
 }
 
 type researchListEntry struct {
-	DirName       string `json:"dirName"`
-	CharacterName string `json:"characterName"`
-	FileName      string `json:"fileName"`
+	DirName       string                    `json:"dirName"`
+	CharacterName string                    `json:"characterName"`
+	FileName      string                    `json:"fileName"`
+	SettingStatus string                    `json:"settingStatus"`
+	Setting       *configgenjobs.ResultFile `json:"setting,omitempty"`
 }
 
 // handleResearchList はカテゴリ内の全キャラディレクトリを走査し、保存済み
@@ -526,10 +538,14 @@ func handleResearchList(deps Deps) http.HandlerFunc {
 				if !strings.HasSuffix(name, configgenjobs.ResearchMemoSuffix+".md") {
 					continue
 				}
+				characterName := strings.TrimSuffix(name, configgenjobs.ResearchMemoSuffix+".md")
+				settingStatus, setting := researchSetting(deps.Resolver, category, characterName)
 				files = append(files, researchListEntry{
 					DirName:       dir.Name(),
-					CharacterName: strings.TrimSuffix(name, configgenjobs.ResearchMemoSuffix+".md"),
+					CharacterName: characterName,
 					FileName:      strings.TrimSuffix(name, ".md"),
+					SettingStatus: settingStatus,
+					Setting:       setting,
 				})
 			}
 		}

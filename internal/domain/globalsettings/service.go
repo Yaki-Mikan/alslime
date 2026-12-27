@@ -66,3 +66,18 @@ func (s *Service) MuseResponseViaFile() bool {
 	mode, _ := settings[MuseResponseModeKey].(string)
 	return mode == museResponseModeFile
 }
+
+// AntigravityReadMethodKey は Antigravity へ設定を渡すときの読み込みツールの方式を持つ
+// グローバル設定のキー。
+const AntigravityReadMethodKey = "antigravityReadMethod"
+
+// AntigravityReadMethod は設定された方式の名前を返す。設定が無い・読めないときは空（既定）。
+// 名前の解釈は使う側が行い、知らない名前は既定として扱う。
+func (s *Service) AntigravityReadMethod() string {
+	settings, err := s.Get()
+	if err != nil {
+		return ""
+	}
+	method, _ := settings[AntigravityReadMethodKey].(string)
+	return method
+}

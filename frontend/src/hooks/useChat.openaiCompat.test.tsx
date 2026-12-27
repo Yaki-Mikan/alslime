@@ -54,7 +54,6 @@ describe('openai_compatチャット操作', () => {
         vi.mocked(axios.post).mockImplementation(async (url: string) => {
             if (url === '/api/chat/submit') return { data: { jobId: 'chat-job' } };
             if (url === '/api/regenerate') return { data: { jobId: 'regenerate-job' } };
-            if (url === '/api/abort') return { data: {} };
             return { data: {} };
         });
     });
@@ -90,10 +89,10 @@ describe('openai_compatチャット操作', () => {
         expect(result.current.messages[0]).toEqual({ role: 'user', content: '雪と話す' });
     });
 
-    it('生成中断操作をabort APIへ送る', async () => {
+    it('待っているチャットが無ければ、停止しても何も止めない', async () => {
         const { result } = renderApiChat();
         await act(async () => result.current.handleStop());
-        expect(axios.post).toHaveBeenCalledWith('/api/abort');
+        expect(axios.post).not.toHaveBeenCalled();
     });
 
     it('APIセッションの再生成を専用endpointへ送り、最後のagentを置換する', async () => {

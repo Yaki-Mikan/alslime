@@ -14,6 +14,7 @@ import {
     type AppearancePromptResult,
 } from '../api/appearance-prompt';
 import type { ModelProvider } from './useChat';
+import { GENERATION_RECONNECT_TIMEOUT_MS } from '../constants/generationTimeout';
 
 const POLL_INTERVAL_MS = 2000;
 const POLL_GRACE_MS = 5 * 60 * 1000;
@@ -194,7 +195,7 @@ export function useAppearancePromptGen(backendUrl: string): AppearancePromptHand
                 const info = errorInfo(error);
                 // 409（同じ対象の二重投入）は既存ジョブへ接続する。
                 if (info.status === 409 && info.existingJobId) {
-                    attach(info.existingJobId, DEFAULT_TIMEOUT_MS);
+                    attach(info.existingJobId, GENERATION_RECONNECT_TIMEOUT_MS);
                     return;
                 }
                 finish('failed', info.messageKey || 'comfyui.appearancePrompt.submitFailed');

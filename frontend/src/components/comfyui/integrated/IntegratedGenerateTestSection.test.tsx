@@ -10,7 +10,7 @@ import {
     type ComfyUIConfig,
     type NovelAIPreset,
 } from '../../../api/comfyui';
-import { COMMON, GENERATE_TEST } from '../constants';
+import { CHARACTER, COMMON, GENERATE_TEST } from '../constants';
 import { IntegratedGenerateTestSection } from './IntegratedGenerateTestSection';
 
 vi.mock('../../../api/comfyui', async (importOriginal) => ({
@@ -82,4 +82,25 @@ describe('IntegratedGenerateTestSection の追加プロンプト（自由入力�
         await waitFor(() => expect(extraPromptBox()).not.toBeNull());
         expect((screen.getByRole('button', { name: COMMON.BUTTONS.GENERATE }) as HTMLButtonElement).disabled).toBe(true);
     });
+});
+
+it('キャラクターを選ぶ欄を開くと、選択中のキャラクターが見える位置まで一覧を送る', async () => {
+    vi.mocked(getTagCategories).mockResolvedValue({ categories: [] } as never);
+    vi.mocked(listPlaceholderPresets).mockResolvedValue([]);
+    vi.mocked(listApiServicePresets).mockResolvedValue([]);
+    mockBackend('comfyui');
+    const offset = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.dataset.selected === 'true' ? 500 : 0;
+    });
+    const characters = ['Alice', 'Bob'].map(name => ({ name, path: name })) as never;
+    render(<IntegratedGenerateTestSection backendUrl="" selectedTemplate="wf-a" selectedPreset="default" useLeftCharacter={false}
+        onToggleUseLeftCharacter={() => undefined} leftCharacterName="" leftCharConfig={{} as never} characters={characters} />);
+    fireEvent.click(await screen.findByText(CHARACTER.PLACEHOLDERS.SELECT_CHARACTER));
+    expect(document.querySelector('[data-selected="true"]')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Bob' }));
+    fireEvent.click(screen.getByText('Bob'));
+    const row = document.querySelector<HTMLElement>('[data-selected="true"]')!;
+    expect(row).toHaveTextContent('Bob');
+    expect(row.parentElement!.scrollTop).toBe(500);
+    offset.mockRestore();
 });

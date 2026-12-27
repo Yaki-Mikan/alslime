@@ -1,4 +1,5 @@
-import { defineConfig, loadEnv } from 'vite'
+import { stripVTControlCharacters } from 'node:util'
+import { createLogger, defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 import tailwindcss from '@tailwindcss/vite'
@@ -28,8 +29,17 @@ export default defineConfig(({ mode }) => {
   // （既定はローカルデバッグ用の 127.0.0.1:32124）。
   const env = loadEnv(mode, process.cwd(), '')
   const proxyTarget = env.VITE_DEV_PROXY_TARGET || 'http://127.0.0.1:32124'
+  const logger = createLogger()
+  const logInfo = logger.info
+  // フォントの正常な出力一覧だけを省略し、警告・エラーは標準のまま表示する。
+  const fontAssetSizeLine = /^.+\.(?:woff2?|ttf|otf|eot)\s+[\d,.]+\s+kB\s*$/i
+  logger.info = (message, options) => {
+    if (fontAssetSizeLine.test(stripVTControlCharacters(message))) return
+    logInfo(message, options)
+  }
 
   return {
+    customLogger: logger,
     plugins: [
       react(),
       tailwindcss(),

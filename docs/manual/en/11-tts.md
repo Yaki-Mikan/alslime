@@ -47,8 +47,23 @@ Changes to the connection settings are saved with "Save" on the bar at the botto
 
 ![Style directive and engine management](../images/ja/11-02-style-engine.png)
 
-- **Style directive (emotion via emojis)**: When "Irodori-TTS style directive" is turned on, the AI adds supported emojis to its sentences in responses, and emotion is added to the audio. The emojis are removed from the screen display and from image generation, and are used only for creating audio.
+- **Style directive (emotion via emojis and tags)**: When "Irodori-TTS style directive" is turned on, the AI adds read-aloud acting directions to its sentences in responses, and emotion is added to the audio. The acting directions are written as supported emojis for v4 models and as tags for v5 models. The emojis and tags are removed from the screen display and from image generation, and are used only for creating audio.
 - **Engine management**: Choose and reload the text-to-speech model, use "Load selected model" and "Offload", apply the runtime mode (Normal mode or Low-VRAM mode) and the precision, and use "Restart server". The precision is fp32 (high precision, heavier) or bf16 (less memory, faster); bf16 is available only when the server runs on a GPU. The runtime mode and precision take effect after the server restarts. The last loaded model is remembered, and the server starts with that model selected after a restart (if you delete that model, the default model is used instead). This field is shown when a supported Irodori-TTS-Server is connected.
+
+### Model generations (v4 and v5)
+
+The text-to-speech models come in two generations, v4 and v5. Switch between them by choosing a model in engine management. The generations differ as follows.
+
+| Item | v4 models | v5 models |
+| --- | --- | --- |
+| Voice description | VoiceDesign caption (one field) | Voice caption and style caption (two fields) |
+| Acting directions of the style directive | Supported emojis | Tags |
+
+- The voice description fields are separate for each generation, and what you entered for v4 is not carried over to v5 models. To use a v5 model, fill in the v5 fields ([07-3 Materials: Characters](07-material-characters.md)).
+- The "Voice caption" of v5 models cannot be combined with a voice created from reference audio. The fast model (Irodori-TTS v5 Small MF) does not support the "Voice caption" either. In these cases, the "Voice caption" field is shown as unavailable. The "Style caption" can be used with any voice.
+- With the fast model, the "Generation steps" value is not used, and audio is created with the model's default number of steps.
+- With the style directive on a v5 model, the AI adds bracketed acting directions such as `[calm, gentle]`, and tags that enclose words between `<whisper>` and `</whisper>`, to its sentences in responses.
+- If the model generation is switched after audio creation has started, "The read-aloud model was switched. Please start reading again." is shown. In that case, select "Read aloud" again.
 
 ### Reading scope and narrator
 
@@ -58,7 +73,7 @@ Changes to the connection settings are saved with "Save" on the bar at the botto
 | --- | --- |
 | Reading scope | Choose "Dialogue only" or "Dialogue + narration" |
 | Audio format | Choose wav or mp3. mp3 requires FFmpeg on the Irodori-TTS-Server side. Changes take effect for audio created afterward |
-| Generation steps | Set 1–100 (default 40). Fewer steps create audio faster with less GPU load, but lower the audio quality. Changes take effect for audio created afterward |
+| Generation steps | Set 1–100 (default 40). Fewer steps create audio faster with less GPU load, but lower the audio quality. Changes take effect for audio created afterward. This value is not used with the fast model |
 | Pause at breaks within a message (sec) | The length of the pause between the parts of a long message that was split when creating audio. Changes take effect for audio created afterward |
 | Gap between turns / responses (sec) | The length of silence between audio clips in full-response reading and automatic playback. Changes take effect from the next playback |
 | Narrator reads narration / Narrator voice | When the reading scope is "Dialogue + narration", specify the voice used for narration. When this is off or no narrator voice is set, the voice of the character of that line is used |
@@ -116,6 +131,7 @@ For lines whose audio was not created, the reason is shown. The main reasons are
 | --- | --- |
 | No voice is assigned | No voice is linked to that character. Link a voice in "Voice link" on the "Characters" tab of Materials ([07-3 Materials: Characters](07-material-characters.md)) |
 | Nothing to read | The line contains no text to be read |
+| The read-aloud model was switched. Please start reading again. | The generation of the text-to-speech model (v4 or v5) was switched after audio creation had started. Select "Read aloud" again |
 | Could not create the audio. Check the voice assignment and the text-to-speech server | Creating the audio failed. Check the character's voice link and the connection with Irodori-TTS-Server. This is also shown when the linked voice is not registered on Irodori-TTS-Server |
 
 ## 5. Auto Read-Aloud

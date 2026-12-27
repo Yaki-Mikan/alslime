@@ -146,7 +146,7 @@ export const useConfigGenAi = (backendUrl: string, active: boolean, onSavedLoade
         antigravityThinking, setAntigravityThinking,
         timeoutMinutes, setTimeoutMinutes,
         pingRecords, pingRunning,
-        cliFound, providerModels, antigravityThinkingLevels, modelLabel,
+        cliFound, models, providerModels, antigravityThinkingLevels, modelLabel,
         ping, persist, requestFields,
     };
 };

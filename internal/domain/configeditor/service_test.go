@@ -323,17 +323,17 @@ func TestComfyDirectives_一覧と読み書き(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if len(list) != 12 {
-		t.Fatalf("12 件（ComfyUI 用 6 件 ＋ API サービス用 6 件）のはず: %d", len(list))
+	if len(list) != 18 {
+		t.Fatalf("18 件（ComfyUI 用 6 件 ＋ API サービス用の v5・v4.5 で 12 件）のはず: %d", len(list))
 	}
-	// バックエンドで絞ると各 6 件（一人称・三人称 × Danbooru・自然文 ＋ 自然文短縮版 2 件）。
-	for _, backend := range []string{ComfyDirectiveBackendComfyUI, ComfyDirectiveBackendAPI} {
+	// バックエンドで絞ると 6 形式（一人称・三人称 × Danbooru・自然文 ＋ 自然文短縮版 2 件）。API サービスは世代ごとにある。
+	for backend, want := range map[string]int{ComfyDirectiveBackendComfyUI: 6, ComfyDirectiveBackendAPI: 12} {
 		filtered, err := svc.ListComfyDirectives(backend)
 		if err != nil {
 			t.Fatalf("List(%s): %v", backend, err)
 		}
-		if len(filtered) != 6 {
-			t.Fatalf("%s は 6 件のはず: %d", backend, len(filtered))
+		if len(filtered) != want {
+			t.Fatalf("%s は %d 件のはず: %d", backend, want, len(filtered))
 		}
 		for _, d := range filtered {
 			if d.Backend != backend {

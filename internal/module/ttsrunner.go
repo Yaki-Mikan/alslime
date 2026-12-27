@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
 	"alslime/internal/coreapi"
 	"alslime/internal/domain/ttsaudio"
@@ -83,12 +84,10 @@ func (r TTSRunner) runTurn(ctx context.Context, jobID string, payload coreapi.TT
 	// 前回実行の一時チャンク残骸を除去してから生成する（正常完了時の .part は
 	// 逐次再生の取得猶予のため残す方式になったので、再作成時はここで払拭する）。
 	r.Store.CleanupTurnTemp(payload.SessionID, payload.MessageID, item.TurnID)
-	chunkCount := 0
+	reqs := make([]coreapi.TTSSynthesizeRequest, 0, len(item.Segments))
 	for _, segment := range item.Segments {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		req := coreapi.TTSSynthesizeRequest{
+			Provider:        payload.Plan.Provider,
 			Text:            segment.Text,
 			VoiceID:         item.VoiceID,
 			Caption:         item.Caption,
@@ -97,6 +96,12 @@ func (r TTSRunner) runTurn(ctx context.Context, jobID string, payload coreapi.TT
 			Speed:           payload.Plan.Speed,
 			ResponseFormat:  payload.Plan.ResponseFormat,
 			NumSteps:        payload.Plan.NumSteps,
+			// 計画を作ったときのモデルの世代。合成の直前に接続先の世代と比べる。
+			ModelGeneration: payload.Plan.ModelGeneration,
+			VoiceCaption:    item.VoiceCaption,
+			StyleCaption:    item.StyleCaption,
+			CfgScaleVoice:   item.CfgScaleVoice,
+			CfgScaleStyle:   item.CfgScaleStyle,
 		}
 		// 地の文ナレーター読み（要件4章）: 地の文セグメントはナレーター用Voiceで
 		// 合成する。ナレーターはキャラクター単位の設定を持たないため、
@@ -106,19 +111,36 @@ func (r TTSRunner) runTurn(ctx context.Context, jobID string, payload coreapi.TT
 			req.Caption = ""
 			req.CfgScaleCaption = payload.Plan.Narrator.CfgScaleCaption
 			req.CfgScaleSpeaker = payload.Plan.Narrator.CfgScaleSpeaker
+			req.VoiceCaption = ""
+			req.StyleCaption = ""
+			req.CfgScaleVoice = payload.Plan.Narrator.CfgScaleVoice
+			req.CfgScaleStyle = payload.Plan.Narrator.CfgScaleStyle
 		}
-		err := r.synthesize(ctx, req, func(chunk coreapi.TTSChunk) error {
-			// チャンク番号はセグメントを跨いだ TURN 内の通し番号
-			// （結合・逐次再生の取得はこの連番が正本）。
-			if err := r.Store.SaveChunk(payload.SessionID, payload.MessageID, item.TurnID, chunkCount, chunk.Format, chunk.Audio); err != nil {
+		reqs = append(reqs, req)
+	}
+	chunkCount := 0
+	save := func(chunk coreapi.TTSChunk) error {
+		// チャンク番号はセグメントを跨いだ TURN 内の通し番号
+		// （結合・逐次再生の取得はこの連番が正本）。
+		if err := r.Store.SaveChunk(payload.SessionID, payload.MessageID, item.TurnID, chunkCount, chunk.Format, chunk.Audio); err != nil {
+			return err
+		}
+		r.progress(jobID, TTSProgressChunk, payload.MessageID, item.TurnID, strconv.Itoa(chunkCount), chunk.Format)
+		chunkCount++
+		return nil
+	}
+	if payload.Plan.MaxConcurrency > 1 {
+		if err := r.synthesizeConcurrently(ctx, reqs, payload.Plan.MaxConcurrency, save); err != nil {
+			return err
+		}
+	} else {
+		for _, req := range reqs {
+			if err := ctx.Err(); err != nil {
 				return err
 			}
-			r.progress(jobID, TTSProgressChunk, payload.MessageID, item.TurnID, strconv.Itoa(chunkCount), chunk.Format)
-			chunkCount++
-			return nil
-		})
-		if err != nil {
-			return err
+			if err := r.synthesize(ctx, req, save); err != nil {
+				return err
+			}
 		}
 	}
 	if chunkCount == 0 {
@@ -129,6 +151,66 @@ func (r TTSRunner) runTurn(ctx context.Context, jobID string, payload coreapi.TT
 		return err
 	}
 	r.progress(jobID, TTSProgressMerged, payload.MessageID, item.TurnID, fmt.Sprintf("%.3f", entry.DurationSeconds))
+	return nil
+}
+
+// synthesizeConcurrently は区切りを limit 件まで同時に合成し、区切りの順に save を呼ぶ。
+//
+// 先に終わった区切りの音声は、前の区切りがすべて保存されるまで手元に持つ（通し番号が
+// 区切りの順で決まるため）。1件でも失敗したら残りを取り消し、最初の失敗を返す。
+// save は呼び出し元の goroutine からだけ呼び、戻るときには合成がすべて終わっている。
+func (r TTSRunner) synthesizeConcurrently(ctx context.Context, reqs []coreapi.TTSSynthesizeRequest, limit int, save func(coreapi.TTSChunk) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel(nil)
+
+	finished := make([]chan []coreapi.TTSChunk, len(reqs))
+	for i := range finished {
+		finished[i] = make(chan []coreapi.TTSChunk, 1)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		slots := make(chan struct{}, limit)
+		for i, req := range reqs {
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-slots }()
+				var chunks []coreapi.TTSChunk
+				err := r.synthesize(ctx, req, func(chunk coreapi.TTSChunk) error {
+					chunks = append(chunks, chunk)
+					return nil
+				})
+				if err != nil {
+					cancel(err)
+					return
+				}
+				finished[i] <- chunks
+			}()
+		}
+	}()
+	for i := range finished {
+		select {
+		case chunks := <-finished[i]:
+			for _, chunk := range chunks {
+				if ctx.Err() != nil {
+					return context.Cause(ctx)
+				}
+				if err := save(chunk); err != nil {
+					return err
+				}
+			}
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
+	}
 	return nil
 }
 

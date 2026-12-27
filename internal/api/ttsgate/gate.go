@@ -116,6 +116,8 @@ type readRequest struct {
 	// TurnID 指定時は TURN 単位実行（再作成を含む）。空は1応答全体。
 	TurnID            string                                  `json:"turnId,omitempty"`
 	PresetVoiceDesign map[string]coreapi.TTSPresetVoiceDesign `json:"presetVoiceDesign,omitempty"`
+	// PresetVoiceDesignV5 は会話設定側の、v5 のモデル用の声の説明（声質と話し方）。
+	PresetVoiceDesignV5 map[string]coreapi.TTSPresetVoiceDesignV5 `json:"presetVoiceDesignV5,omitempty"`
 }
 
 type queuedResponse struct {
@@ -154,10 +156,11 @@ func handleRead(deps Deps) http.HandlerFunc {
 			return
 		}
 		plan, err := fetchPlan(r.Context(), deps, coreapi.TTSPlanRequest{
-			SessionID:         req.SessionID,
-			MessageID:         req.MessageID,
-			TurnID:            req.TurnID,
-			PresetVoiceDesign: req.PresetVoiceDesign,
+			SessionID:           req.SessionID,
+			MessageID:           req.MessageID,
+			TurnID:              req.TurnID,
+			PresetVoiceDesign:   req.PresetVoiceDesign,
+			PresetVoiceDesignV5: req.PresetVoiceDesignV5,
 		})
 		if err != nil {
 			apierror.Write(w, apierror.NewKey(http.StatusServiceUnavailable, i18n.KeyErrorTTSServiceMissing))

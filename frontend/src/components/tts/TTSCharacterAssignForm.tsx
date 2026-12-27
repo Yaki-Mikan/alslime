@@ -5,12 +5,15 @@
  * 双方から使う。保存先は /api/tts/character-config/{name}（dirty管理＋明示保存）。
  * Voice選択は検索付き選択モーダル（GridSelectionModal の流儀。選択中を選択状態で表示）。
  */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, ChevronRight, Loader2, Play, Save, Search, Square, X } from 'lucide-react';
 import { fetchTTSVoices, getTTSCharacterConfig, previewTTS, saveTTSCharacterConfig } from '../../api/tts';
 import type { TTSCharacterConfig, TTSVoice } from '../../api/tts';
 import { ToggleSwitch } from '../common/ToggleSwitch';
+import { scrollListToSelected } from '../../lib/listScroll';
+import { useTTSModelInfo } from './useTTSModelInfo';
+import { characterVoiceIdOf, characterVoicePatch, useTTSProvider, voiceLabel } from './ttsProvider';
 import { resolveMessage, type I18NCatalog } from '../../api/i18n';
 
 interface Props {
@@ -18,10 +21,27 @@ interface Props {
     // 読み書きに使うキャラクターのディレクトリ名（`_v数字` はサーバー側で除去される）。
     characterDirName: string;
     uiCatalog?: I18NCatalog | null;
+    // 世代ごとの欄の出し分けと、声質の説明を使えない理由を親へ知らせる
+    // （会話設定側の声の説明の欄が、同じ出し分けに合わせるため）。
+    onGenerationState?: (state: TTSGenerationFieldState) => void;
 }
 
-export const TTSCharacterAssignForm: React.FC<Props> = ({ backendUrl, characterDirName, uiCatalog = null }) => {
+// 世代ごとの欄の状態。voiceCaptionBlocked は声質の説明を使えない理由（使えるなら空文字）。
+export interface TTSGenerationFieldState {
+    showV4: boolean;
+    showV5: boolean;
+    voiceCaptionBlocked: string;
+}
+
+export const TTSCharacterAssignForm: React.FC<Props> = ({ backendUrl, characterDirName, uiCatalog = null, onGenerationState }) => {
     const t = (key: string, fallback: string) => resolveMessage(uiCatalog, key, fallback);
+    const providerState = useTTSProvider(backendUrl);
+    const provider = providerState?.provider ?? 'irodori';
+    // 声の説明と効き具合は Irodori-TTS だけの項目。ほかの種類では欄を出さない（入力済みの値は残す）。
+    const isIrodori = provider === 'irodori';
+    const { info: modelInfo, showV4: modelShowsV4, showV5: modelShowsV5 } = useTTSModelInfo(backendUrl, 0, providerState !== null && isIrodori);
+    const showV4 = isIrodori && modelShowsV4;
+    const showV5 = isIrodori && modelShowsV5;
 
     const [config, setConfig] = useState<TTSCharacterConfig | null>(null);
     const [voices, setVoices] = useState<TTSVoice[]>([]);
@@ -30,6 +50,11 @@ export const TTSCharacterAssignForm: React.FC<Props> = ({ backendUrl, characterD
     const [notice, setNotice] = useState('');
     const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
     const [voiceSearch, setVoiceSearch] = useState('');
+    const voiceListRef = useRef<HTMLDivElement>(null);
+    // 開いたときは、選択中のVoiceが見える位置まで一覧を送る。
+    useEffect(() => {
+        if (isVoiceModalOpen) scrollListToSelected(voiceListRef.current);
+    }, [isVoiceModalOpen]);
     const [isCfgOpen, setIsCfgOpen] = useState(false);
     const [isPreviewing, setIsPreviewing] = useState(false);
     const [previewAudio, setPreviewAudio] = useState<HTMLAudioElement | null>(null);
@@ -39,13 +64,9 @@ export const TTSCharacterAssignForm: React.FC<Props> = ({ backendUrl, characterD
         let cancelled = false;
         (async () => {
             try {
-                const [cfg, voiceList] = await Promise.all([
-                    getTTSCharacterConfig(backendUrl, characterDirName),
-                    fetchTTSVoices(backendUrl).catch(() => [] as TTSVoice[]),
-                ]);
+                const cfg = await getTTSCharacterConfig(backendUrl, characterDirName);
                 if (cancelled) return;
                 setConfig(cfg);
-                setVoices(voiceList);
                 setIsDirty(false);
             } catch (error) {
                 console.error('[TTSCharacterAssignForm] load failed:', error);
@@ -53,6 +74,36 @@ export const TTSCharacterAssignForm: React.FC<Props> = ({ backendUrl, characterD
         })();
         return () => { cancelled = true; };
     }, [backendUrl, characterDirName]);
+
+    // 声の一覧は選んでいる種類のものを取る。種類が替わったら空にして取り直し、
+    // 前の種類の応答が後から届いても使わない。
+    useEffect(() => {
+        if (!providerState) return;
+        let cancelled = false;
+        setVoices([]);
+        Promise.resolve()
+            .then(() => fetchTTSVoices(backendUrl, providerState.requestProvider))
+            .then(list => { if (!cancelled) setVoices(list); })
+            .catch(() => {});
+        return () => { cancelled = true; };
+    }, [backendUrl, providerState]);
+
+    const voiceId = config ? characterVoiceIdOf(config, provider) : '';
+    const selectedVoice = voices.find(v => v.id === voiceId);
+
+    // v5 のモデルで声質の説明を使えない理由（使えるなら空文字）。
+    const selectedVoiceHasReference = Boolean(selectedVoice?.hasReference);
+    let voiceCaptionBlocked = '';
+    if (showV5 && modelInfo && !modelInfo.voiceCaptionSupported) {
+        voiceCaptionBlocked = t('tts.charAssign.voiceCaptionUnsupportedModel', 'このモデルでは声質の説明を使えません');
+    } else if (showV5 && selectedVoiceHasReference) {
+        voiceCaptionBlocked = t('tts.charAssign.voiceCaptionUnsupportedVoice', '参照音声を持つ声では声質の説明を使えません');
+    }
+    useEffect(() => {
+        onGenerationState?.({ showV4, showV5, voiceCaptionBlocked });
+        // 親の関数は描画のたびに作り直されることがあるため、値が変わったときだけ知らせる。
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [showV4, showV5, voiceCaptionBlocked]);
 
     const showNotice = (message: string) => {
         setNotice(message);
@@ -62,6 +113,12 @@ export const TTSCharacterAssignForm: React.FC<Props> = ({ backendUrl, characterD
     const update = <K extends keyof TTSCharacterConfig>(key: K, value: TTSCharacterConfig[K]) => {
         setConfig(prev => (prev ? { ...prev, [key]: value } : prev));
         setIsDirty(true);
+    };
+
+    const selectVoice = (id: string) => {
+        setConfig(prev => (prev ? { ...prev, ...characterVoicePatch(provider, id) } : prev));
+        setIsDirty(true);
+        setIsVoiceModalOpen(false);
     };
 
     const handleSave = async () => {
@@ -92,6 +149,7 @@ export const TTSCharacterAssignForm: React.FC<Props> = ({ backendUrl, characterD
             const blob = await previewTTS(backendUrl, {
                 text: t('tts.voicePanel.previewText', 'こんにちは。音声のテストです。'),
                 characterName: characterDirName,
+                ...(providerState?.requestProvider ? { provider: providerState.requestProvider } : {}),
             });
             const url = URL.createObjectURL(blob);
             const audio = new Audio(url);
@@ -108,7 +166,7 @@ export const TTSCharacterAssignForm: React.FC<Props> = ({ backendUrl, characterD
         }
     };
 
-    if (!config) {
+    if (!config || !providerState) {
         return (
             <div className="flex items-center gap-2 text-xs text-fg-muted p-2">
                 <Loader2 size={14} className="animate-spin" />
@@ -118,7 +176,7 @@ export const TTSCharacterAssignForm: React.FC<Props> = ({ backendUrl, characterD
     }
 
     const filteredVoices = voiceSearch.trim()
-        ? voices.filter(v => v.id.toLowerCase().includes(voiceSearch.trim().toLowerCase()))
+        ? voices.filter(v => voiceLabel(v).toLowerCase().includes(voiceSearch.trim().toLowerCase()))
         : voices;
 
     return (
@@ -144,7 +202,7 @@ export const TTSCharacterAssignForm: React.FC<Props> = ({ backendUrl, characterD
                     onClick={() => setIsVoiceModalOpen(true)}
                     className="px-3 py-1.5 text-sm bg-surface border border-line-strong hover:border-accent text-fg rounded transition-colors"
                 >
-                    {config.voiceId || t('tts.charAssign.voiceNone', '（未設定）')}
+                    {(selectedVoice ? voiceLabel(selectedVoice) : voiceId) || t('tts.charAssign.voiceNone', '（未設定）')}
                 </button>
                 <button
                     onClick={() => void handlePreview()}
@@ -157,22 +215,67 @@ export const TTSCharacterAssignForm: React.FC<Props> = ({ backendUrl, characterD
                 {notice && <span className="text-xs text-accent">{notice}</span>}
             </div>
 
-            {/* キャラ紐づけ側VoiceDesignキャプション */}
-            <div>
-                <label className="block text-xs text-fg-muted mb-1">
-                    {t('tts.charAssign.voiceDesign', 'VoiceDesignキャプション')}
-                </label>
-                <textarea
-                    value={config.voiceDesignCaption}
-                    onChange={e => update('voiceDesignCaption', e.target.value)}
-                    rows={2}
-                    placeholder={t('tts.charAssign.voiceDesignPlaceholder', '声質の説明（例: 落ち着いた低めの女性の声）')}
-                    className="w-full bg-surface border border-line-strong text-fg text-sm rounded px-3 py-2 outline-none focus:border-accent resize-y"
-                />
-            </div>
+            {/* 世代を確かめられないときは、v4 用と v5 用の両方の欄を出す */}
+            {showV4 && showV5 && (
+                <p className="text-xs text-fg-muted">
+                    {t('tts.charAssign.generationUnknown', '接続先のモデルを確認できないため、v4のモデル用とv5のモデル用の両方の欄を表示しています。')}
+                </p>
+            )}
 
-            {/* キャラ単位cfg上書き（折りたたみ） */}
-            <div className="border border-line-strong rounded">
+            {/* キャラ紐づけ側VoiceDesignキャプション（v4 のモデル用） */}
+            {showV4 && (
+                <div>
+                    <label className="block text-xs text-fg-muted mb-1">
+                        {showV5
+                            ? t('tts.charAssign.voiceDesignV4', 'VoiceDesignキャプション（v4のモデル用）')
+                            : t('tts.charAssign.voiceDesign', 'VoiceDesignキャプション')}
+                    </label>
+                    <textarea
+                        value={config.voiceDesignCaption}
+                        onChange={e => update('voiceDesignCaption', e.target.value)}
+                        rows={2}
+                        placeholder={t('tts.charAssign.voiceDesignPlaceholder', '声質の説明（例: 落ち着いた低めの女性の声）')}
+                        className="w-full bg-surface border border-line-strong text-fg text-sm rounded px-3 py-2 outline-none focus:border-accent resize-y"
+                    />
+                </div>
+            )}
+
+            {/* v5 のモデル用：声質の説明と話し方の説明 */}
+            {showV5 && (
+                <>
+                    <div>
+                        <label className="block text-xs text-fg-muted mb-1">
+                            {t('tts.charAssign.voiceCaption', '声質の説明（v5のモデル用）')}
+                        </label>
+                        <textarea
+                            value={config.voiceCaption ?? ''}
+                            onChange={e => update('voiceCaption', e.target.value)}
+                            rows={2}
+                            disabled={voiceCaptionBlocked !== ''}
+                            placeholder={t('tts.charAssign.voiceCaptionPlaceholder', 'どんな声か（例: 落ち着いた低めの女性の声）')}
+                            className="w-full bg-surface border border-line-strong text-fg text-sm rounded px-3 py-2 outline-none focus:border-accent resize-y disabled:opacity-50 disabled:cursor-not-allowed"
+                        />
+                        {voiceCaptionBlocked !== '' && (
+                            <p className="text-xs text-warn mt-1">{voiceCaptionBlocked}</p>
+                        )}
+                    </div>
+                    <div>
+                        <label className="block text-xs text-fg-muted mb-1">
+                            {t('tts.charAssign.styleCaption', '話し方の説明（v5のモデル用）')}
+                        </label>
+                        <textarea
+                            value={config.styleCaption ?? ''}
+                            onChange={e => update('styleCaption', e.target.value)}
+                            rows={2}
+                            placeholder={t('tts.charAssign.styleCaptionPlaceholder', 'どう話すか（例: 丁寧で穏やかな話し方）')}
+                            className="w-full bg-surface border border-line-strong text-fg text-sm rounded px-3 py-2 outline-none focus:border-accent resize-y"
+                        />
+                    </div>
+                </>
+            )}
+
+            {/* キャラ単位cfg上書き（折りたたみ。Irodori-TTS だけ） */}
+            {isIrodori && <div className="border border-line-strong rounded">
                 <button
                     onClick={() => setIsCfgOpen(prev => !prev)}
                     className="w-full flex items-center gap-2 px-3 py-2 text-xs text-fg-muted hover:bg-surface transition-colors"
@@ -182,15 +285,41 @@ export const TTSCharacterAssignForm: React.FC<Props> = ({ backendUrl, characterD
                 </button>
                 {isCfgOpen && (
                     <div className="flex flex-wrap items-center gap-2 px-3 pb-3 text-xs text-fg-muted">
-                        <span>cfg_scale_caption</span>
-                        <input
-                            type="number"
-                            step={0.1}
-                            min={0}
-                            value={config.cfgScaleCaption ?? ''}
-                            onChange={e => update('cfgScaleCaption', e.target.value.trim() === '' ? null : Number(e.target.value))}
-                            className="w-20 bg-surface border border-line-strong text-fg text-sm rounded px-2 py-1.5 outline-none focus:border-accent"
-                        />
+                        {showV4 && (
+                            <>
+                                <span>cfg_scale_caption</span>
+                                <input
+                                    type="number"
+                                    step={0.1}
+                                    min={0}
+                                    value={config.cfgScaleCaption ?? ''}
+                                    onChange={e => update('cfgScaleCaption', e.target.value.trim() === '' ? null : Number(e.target.value))}
+                                    className="w-20 bg-surface border border-line-strong text-fg text-sm rounded px-2 py-1.5 outline-none focus:border-accent"
+                                />
+                            </>
+                        )}
+                        {showV5 && (
+                            <>
+                                <span>cfg_scale_voice</span>
+                                <input
+                                    type="number"
+                                    step={0.1}
+                                    min={0}
+                                    value={config.cfgScaleVoice ?? ''}
+                                    onChange={e => update('cfgScaleVoice', e.target.value.trim() === '' ? null : Number(e.target.value))}
+                                    className="w-20 bg-surface border border-line-strong text-fg text-sm rounded px-2 py-1.5 outline-none focus:border-accent"
+                                />
+                                <span>cfg_scale_style</span>
+                                <input
+                                    type="number"
+                                    step={0.1}
+                                    min={0}
+                                    value={config.cfgScaleStyle ?? ''}
+                                    onChange={e => update('cfgScaleStyle', e.target.value.trim() === '' ? null : Number(e.target.value))}
+                                    className="w-20 bg-surface border border-line-strong text-fg text-sm rounded px-2 py-1.5 outline-none focus:border-accent"
+                                />
+                            </>
+                        )}
                         <span>cfg_scale_speaker</span>
                         <input
                             type="number"
@@ -202,7 +331,7 @@ export const TTSCharacterAssignForm: React.FC<Props> = ({ backendUrl, characterD
                         />
                     </div>
                 )}
-            </div>
+            </div>}
 
             <div className="flex justify-end">
                 <button
@@ -242,10 +371,10 @@ export const TTSCharacterAssignForm: React.FC<Props> = ({ backendUrl, characterD
                                 />
                             </div>
                         </div>
-                        <div className="flex-1 overflow-y-auto custom-scrollbar p-3 grid grid-cols-2 gap-2">
+                        <div ref={voiceListRef} className="relative flex-1 overflow-y-auto custom-scrollbar p-3 grid grid-cols-2 gap-2">
                             <button
-                                onClick={() => { update('voiceId', ''); setIsVoiceModalOpen(false); }}
-                                className={`px-3 py-2 text-sm text-left rounded border transition-colors ${config.voiceId === ''
+                                onClick={() => selectVoice('')}
+                                className={`px-3 py-2 text-sm text-left rounded border transition-colors ${voiceId === ''
                                     ? 'border-accent bg-accent-soft text-fg'
                                     : 'border-line-strong bg-surface text-fg-muted hover:border-line-strong'}`}
                             >
@@ -254,12 +383,13 @@ export const TTSCharacterAssignForm: React.FC<Props> = ({ backendUrl, characterD
                             {filteredVoices.map(voice => (
                                 <button
                                     key={voice.id}
-                                    onClick={() => { update('voiceId', voice.id); setIsVoiceModalOpen(false); }}
-                                    className={`px-3 py-2 text-sm text-left rounded border transition-colors ${config.voiceId === voice.id
+                                    data-selected={voiceId === voice.id || undefined}
+                                    onClick={() => selectVoice(voice.id)}
+                                    className={`px-3 py-2 text-sm text-left rounded border transition-colors ${voiceId === voice.id
                                         ? 'border-accent bg-accent-soft text-fg'
                                         : 'border-line-strong bg-surface text-fg-muted hover:border-line-strong'}`}
                                 >
-                                    {voice.id}
+                                    {voiceLabel(voice)}
                                 </button>
                             ))}
                             {filteredVoices.length === 0 && (

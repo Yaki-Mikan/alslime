@@ -135,3 +135,61 @@ describe('素材づくりのタグのタブ', () => {
         }));
     });
 });
+
+describe('タグを読み込めなかったときと、編集したまま離れたとき', () => {
+    const tab = (active: boolean) => <TagMappingTab backendUrl="http://backend" uiCatalog={null} active={active} />;
+    const buttonOf = (name: RegExp) => screen.getByRole('button', { name }) as HTMLButtonElement;
+
+    it('読み込みに失敗したら追加と保存をさせず、読み直せば元のタグが出る', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getTagMapping).mockRejectedValueOnce(new Error('unreachable'));
+        render(tab(true));
+        await user.click(await screen.findByRole('button', { name: '読み直す' }).then(button => {
+            expect(buttonOf(/新規追加/).disabled).toBe(true);
+            expect(buttonOf(/保存/).disabled).toBe(true);
+            return button;
+        }));
+        expect(await screen.findByText('standing')).toBeTruthy();
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(buttonOf(/新規追加/).disabled).toBe(false);
+        expect(saveTagMapping).not.toHaveBeenCalled();
+    });
+
+    it('分類の一覧を読み込めなければ、分類を追加させない', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAllTagMappings).mockRejectedValueOnce(new Error('unreachable'));
+        render(tab(true));
+        const reload = await screen.findByRole('button', { name: '読み直す' });
+        expect(buttonOf(/分類を追加/).disabled).toBe(true);
+        await user.click(reload);
+        expect(await screen.findByText('standing')).toBeTruthy();
+        expect(buttonOf(/分類を追加/).disabled).toBe(false);
+    });
+
+    it('分類を移ったら、新しい分類が届くまで前の分類のタグを出さず、追加もさせない', async () => {
+        const user = userEvent.setup();
+        await renderTab();
+        vi.mocked(getTagMapping).mockReturnValue(new Promise(() => {}));
+        await user.click(screen.getByText('立ち'));
+        await user.click(screen.getByText('表情'));
+        expect(screen.queryByDisplayValue('立ち')).toBeNull();
+        expect(buttonOf(/新規追加/).disabled).toBe(true);
+    });
+
+    it('編集したままタブを離れて戻っても編集が残り、編集が無ければ読み直す', async () => {
+        const user = userEvent.setup();
+        const view = render(tab(true));
+        await user.click(await screen.findByText('座り'));
+        view.rerender(tab(false));
+        view.rerender(tab(true));
+        await waitFor(() => expect(getTagMapping).toHaveBeenCalledTimes(2));
+        await user.click(await screen.findByText('座り'));
+        await user.type(await screen.findByDisplayValue('座り'), 'こみ');
+        view.rerender(tab(false));
+        view.rerender(tab(true));
+        await waitFor(() => expect(getAllTagMappings).toHaveBeenCalledTimes(3));
+        expect(screen.getByDisplayValue('座りこみ')).toBeTruthy();
+        expect(buttonOf(/保存/).disabled).toBe(false);
+        expect(getTagMapping).toHaveBeenCalledTimes(2);
+    });
+});

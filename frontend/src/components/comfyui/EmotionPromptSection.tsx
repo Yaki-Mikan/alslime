@@ -6,7 +6,7 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Save, Trash2, Download, Loader2 } from 'lucide-react';
+import { Save, Trash2, Download, Loader2, RefreshCw } from 'lucide-react';
 import { EmotionDropdown } from '../common/EmotionDropdown';
 import { ConfirmDialog } from '../ConfirmDialog';
 import type { EmotionCatalogEntry } from '../../api/emotion-catalog';
@@ -23,12 +23,17 @@ import {
     CHARACTER_IMAGE_TEXT_FALLBACK_JA,
 } from '../../constants/i18n';
 
+/** 表情プロンプトを読めたか。保存は全体を書き換えるため、読めるまでは追加・削除をさせない */
+export type EmotionPromptsStatus = 'loading' | 'ready' | 'failed';
+
 interface Props {
     backendUrl: string;
     emotions: EmotionCatalogEntry[];
     selectedEmotion: string;
     onEmotionChange: (name: string) => void;
     prompts: EmotionPrompts;
+    promptsStatus: EmotionPromptsStatus;
+    onReloadPrompts: () => void;
     onPromptsChange: (next: EmotionPrompts) => void;
     /** 生成に使う本文（親が保持。編集欄と同じ値） */
     expressionText: string;
@@ -47,6 +52,8 @@ export const EmotionPromptSection: React.FC<Props> = ({
     selectedEmotion,
     onEmotionChange,
     prompts,
+    promptsStatus,
+    onReloadPrompts,
     onPromptsChange,
     expressionText,
     onExpressionTextChange,
@@ -69,6 +76,7 @@ export const EmotionPromptSection: React.FC<Props> = ({
     const [selectedTitle, setSelectedTitle] = useState<string>(NEW_PROMPT);
     const [title, setTitle] = useState('');
     const [targets, setTargets] = useState<EmotionPromptTargets>(BOTH_TARGETS);
+    const isReady = promptsStatus === 'ready';
     const [isSaving, setIsSaving] = useState(false);
     const [notice, setNotice] = useState<string | null>(null);
     const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
@@ -129,7 +137,7 @@ export const EmotionPromptSection: React.FC<Props> = ({
 
     const handleSave = async () => {
         const trimmed = title.trim();
-        if (!trimmed) return;
+        if (!trimmed || !isReady) return;
         const others = allEntries.filter(e => e.title !== trimmed);
         // 両方に適用は項目を持たない形に揃える（既存データと同じ形）
         const savedTargets = targets.comfyui && targets.api ? undefined : targets;
@@ -143,7 +151,7 @@ export const EmotionPromptSection: React.FC<Props> = ({
 
     const handleDelete = async () => {
         setIsDeleteConfirmOpen(false);
-        if (selectedTitle === NEW_PROMPT) return;
+        if (selectedTitle === NEW_PROMPT || !isReady) return;
         const remaining = allEntries.filter(e => e.title !== selectedTitle);
         const nextEmotions = { ...prompts.emotions };
         if (remaining.length > 0) nextEmotions[selectedEmotion] = remaining;
@@ -188,12 +196,26 @@ export const EmotionPromptSection: React.FC<Props> = ({
                 />
             </div>
 
+            {promptsStatus === 'failed' && (
+                <div role="alert" className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg text-xs bg-danger/10 border border-danger/40 text-danger">
+                    <span className="flex-1 min-w-0">{t(EMOTION_IMAGE_GEN_I18N_KEYS.promptLoadFailed)}</span>
+                    <button
+                        type="button"
+                        onClick={onReloadPrompts}
+                        className="px-3 py-1.5 text-fg border border-line-strong hover:border-accent hover:bg-accent-soft rounded-lg transition-colors flex items-center gap-1.5"
+                    >
+                        <RefreshCw size={14} />
+                        {t(EMOTION_IMAGE_GEN_I18N_KEYS.promptReload)}
+                    </button>
+                </div>
+            )}
+
             {/* サンプルプロンプトパック取得（認証サーバーから。既存タイトルは保持） */}
             <div className="flex justify-end">
                 <button
                     type="button"
                     onClick={handleFetchSample}
-                    disabled={isFetchingSample || isSaving}
+                    disabled={isFetchingSample || isSaving || !isReady}
                     className="px-3 py-1.5 text-xs text-fg border border-line-strong hover:border-accent hover:bg-accent-soft disabled:opacity-40 rounded-lg transition-colors flex items-center gap-1.5"
                 >
                     {isFetchingSample ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
@@ -227,7 +249,7 @@ export const EmotionPromptSection: React.FC<Props> = ({
                     <button
                         type="button"
                         onClick={() => setIsDeleteConfirmOpen(true)}
-                        disabled={!canDelete || isSaving}
+                        disabled={!canDelete || isSaving || !isReady}
                         title={t(EMOTION_IMAGE_GEN_I18N_KEYS.promptDeleteTitle)}
                         className="p-2 rounded-lg border border-line-strong text-fg-muted hover:text-danger hover:border-danger/40 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                     >
@@ -268,7 +290,7 @@ export const EmotionPromptSection: React.FC<Props> = ({
                 <button
                     type="button"
                     onClick={handleSave}
-                    disabled={!title.trim() || isSaving}
+                    disabled={!title.trim() || isSaving || !isReady}
                     className="px-3 py-1.5 text-sm text-on-accent bg-accent hover:brightness-110 disabled:opacity-40 rounded-lg transition-colors flex items-center gap-1.5"
                 >
                     <Save size={14} />

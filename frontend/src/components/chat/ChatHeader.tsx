@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Activity, Heart, Pencil, Settings2, SlidersHorizontal } from 'lucide-react';
+import { Activity, FoldVertical, Heart, Loader2, Pencil, Settings2, SlidersHorizontal } from 'lucide-react';
 import { Button, cn } from '../ui';
 
 interface ChatHeaderProps {
@@ -16,6 +16,14 @@ interface ChatHeaderProps {
     isPrepareOpen: boolean;
     isQuickSettingsOpen: boolean;
     onToggleQuickSettings: () => void;
+    /** 会話の要約。使えない AI を選択中のときと会話を始める前は渡さず、ボタンを出さない */
+    summary?: {
+        running: boolean;
+        disabled: boolean;
+        /** ボタンの説明（押せないときは理由） */
+        title: string;
+        onClick: () => void;
+    };
     onOpenStatus: () => void;
     onTogglePrepare: () => void;
     onOpenJobs: () => void;
@@ -26,6 +34,7 @@ interface ChatHeaderProps {
         status: string;
         prepare: string;
         quickSettings: string;
+        summary: string;
         jobsRunning: string;
         titleEdit: string;
         save: string;
@@ -44,6 +53,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
     isPrepareOpen,
     isQuickSettingsOpen,
     onToggleQuickSettings,
+    summary,
     onOpenStatus,
     onTogglePrepare,
     onOpenJobs,
@@ -128,6 +138,19 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
                         <Settings2 size={16} />
                         <span className="hidden sm:inline">{t(keys.quickSettings)}</span>
                     </Button>
+                    {summary && (
+                        <Button
+                            variant="ghost"
+                            size="md"
+                            onClick={summary.onClick}
+                            disabled={summary.disabled}
+                            title={summary.title}
+                            className="px-2.5"
+                        >
+                            {summary.running ? <Loader2 size={16} className="animate-spin" /> : <FoldVertical size={16} />}
+                            <span className="hidden sm:inline">{t(keys.summary)}</span>
+                        </Button>
+                    )}
                     {showStatus && (
                         <Button variant="ghost" size="md" onClick={onOpenStatus} title={t(keys.status)} className="px-2.5">
                             <Heart size={16} />

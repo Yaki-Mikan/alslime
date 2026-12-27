@@ -95,6 +95,7 @@ export const TagJudgeProviderFields: React.FC<Props> = ({
         low: COMMON.BUTTONS.ANTIGRAVITY_THINKING_LOW,
         medium: COMMON.BUTTONS.ANTIGRAVITY_THINKING_MEDIUM,
         high: COMMON.BUTTONS.ANTIGRAVITY_THINKING_HIGH,
+        xhigh: COMMON.BUTTONS.ANTIGRAVITY_THINKING_XHIGH,
     };
 
     const [optionsByProvider, setOptionsByProvider] = useState<Record<ModelProvider, ModelOption[]>>(EMPTY_OPTIONS);

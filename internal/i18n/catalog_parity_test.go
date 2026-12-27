@@ -63,7 +63,7 @@ func hasTempCharacterPrefix(key string) bool {
 // TestBuiltinCatalogs_骨組みのキーはja_en双方にある は、画面の骨組み（切り替え列・会話の見出し・
 // 空の状態・履歴の画面）で足したキーが ja / en の両辞書に揃っていることを検査する。
 func TestBuiltinCatalogs_骨組みのキーはja_en双方にある(t *testing.T) {
-	prefixes := []string{"shell.", "chat.header.", "chat.empty.", "history.", "sessionTime.elapsedDays", "settings.category.", "settings.unsaved.", "settings.group.", "settings.media.", "ssrp.panel.", "ssrp.tab.", "ssrp.detail.", "material."}
+	prefixes := []string{"shell.", "chat.header.", "chat.summary.", "chat.empty.", "history.", "sessionTime.elapsedDays", "settings.category.", "settings.unsaved.", "settings.group.", "settings.media.", "ssrp.panel.", "ssrp.tab.", "ssrp.detail.", "material."}
 	ja := builtinCatalogs["ja"]
 	en := builtinCatalogs["en"]
 	found := 0

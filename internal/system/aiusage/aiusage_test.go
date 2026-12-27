@@ -259,7 +259,7 @@ func TestFetch_両方取れる(t *testing.T) {
 		t.Fatalf("agy args unexpected: %#v", agy)
 	}
 	claude := cli.usageCalls("claude")
-	if len(claude) != 1 || !slices.Equal(claude[0].Args, []string{"-p", "/usage", "--output-format", "json", "--no-session-persistence"}) {
+	if len(claude) != 1 || !slices.Equal(claude[0].Args, []string{"-p", "/usage", "--output-format", "json", "--no-session-persistence", "--verbose"}) {
 		t.Fatalf("claude args unexpected: %#v", claude)
 	}
 	if claude[0].Dir != "work" || !slices.Contains(claude[0].Env, "NO_BROWSER=1") {

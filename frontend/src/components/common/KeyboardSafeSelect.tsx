@@ -15,6 +15,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronUp } from 'lucide-react';
+import { scrollListToSelected } from '../../lib/listScroll';
 import { keepFocusOnPointerDown } from '../../lib/pointer';
 import {
     MENU_ANCHOR_GAP,
@@ -110,6 +111,11 @@ export const KeyboardSafeSelect: React.FC<Props> = ({
         if (option) onChange(option.value);
         closeMenu(restoreFocus);
     }, [options, onChange, closeMenu]);
+
+    // 開いたときは、選択中の行が見える位置まで一覧を送る。
+    useEffect(() => {
+        if (isOpen) scrollListToSelected(menuRef.current);
+    }, [isOpen]);
 
     useEffect(() => {
         if (!isOpen) return;
@@ -213,6 +219,7 @@ export const KeyboardSafeSelect: React.FC<Props> = ({
                                 type="button"
                                 role="option"
                                 aria-selected={isSelected}
+                                data-selected={isSelected || undefined}
                                 onPointerDown={keepFocusOnPointerDown}
                                 onClick={() => selectAt(index, false)}
                                 className={`w-full text-left text-xs px-3 py-2 transition-colors ${

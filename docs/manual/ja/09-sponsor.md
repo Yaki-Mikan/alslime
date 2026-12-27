@@ -71,7 +71,7 @@ GitHub Sponsors で支援中のアカウントでログインすると、次の�
 > **読み上げのご注意**
 >
 > - Irodori-TTS-Server は外部のツールで、ご自身での構築と起動が必要です。
-> - GPU の使用を推奨します。必要な VRAM の容量は使用するモデルによって異なります。VRAM の容量が少ない環境向けには、量子化版が用意されています。モデルと量子化版の情報は [Irodori-TTS-v4-Small の配布ページ](https://huggingface.co/Aratako/Irodori-TTS-v4-Small) で確認します。
+> - GPU の使用を推奨します。必要な VRAM の容量は使用するモデルによって異なります。VRAM の容量が少ない環境向けには、量子化版が用意されています。モデルの情報は [Irodori-TTS-v5-Small の配布ページ](https://huggingface.co/Aratako/Irodori-TTS-v5-Small)、量子化版の情報は [Irodori-TTS-v5-Small-Quantized の配布ページ](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-Quantized) で確認します。以前の世代である v4 のモデルも選択できます。
 > - 画像生成（ComfyUI）と同時に使用すると、両方の処理が VRAM を使用するため、メモリ不足になる場合があります。
 > - 音声モデルの倫理的な制約として、無断の音声クローン・なりすまし・ディープフェイクへの使用は禁止されています。
 

@@ -57,7 +57,9 @@ export interface ConfigGenResultFile {
 }
 
 export interface ConfigGenStatus {
+    thinkingLevel?: string;
     jobId: string;
+    model?: string;
     status: 'pending' | 'processing' | 'completed' | 'error' | 'canceled';
     progress?: ConfigGenProgressEntry[];
     elapsedSeconds: number;
@@ -68,7 +70,7 @@ export interface ConfigGenStatus {
 export const submitConfigGen = async (
     backendUrl: string,
     req: ConfigGenSubmitRequest
-): Promise<{ jobId: string }> => {
+): Promise<{ jobId: string; thinkingLevel?: string }> => {
     const response = await axios.post(`${backendUrl}/api/config-gen/submit`, req);
     return response.data;
 };
@@ -114,7 +116,9 @@ export const submitConfigGenFromSession = async (
 };
 
 export interface ConfigGenActive {
+    thinkingLevel?: string;
     active: boolean;
+    model?: string;
     jobId?: string;
     status?: string;
     elapsedSeconds?: number;
@@ -152,6 +156,8 @@ export interface ResearchMemoEntry {
     dirName: string;
     characterName: string;
     fileName: string;
+    settingStatus?: 'created' | 'missing' | 'unknown';
+    setting?: ConfigGenResultFile;
 }
 
 export const listResearchMemos = async (

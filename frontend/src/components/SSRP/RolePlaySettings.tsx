@@ -4,6 +4,7 @@ import { Button, Chip, IconButton, Segmented, cn } from '../ui';
 import { ToggleSwitch } from '../common/ToggleSwitch';
 import { GridSelectionModal } from '../common/GridSelectionModal';
 import { ConfirmDialog } from '../ConfirmDialog';
+import { showConfirm } from '../AppDialogHost';
 import { TempCharacterImportModal } from './TempCharacterImportModal';
 import { TempCharacterEditorModal } from './TempCharacterEditorModal';
 import { isTempCharacterPath } from '../../lib/characterName';
@@ -51,6 +52,7 @@ import {
     deleteSSRPParamPreset
 } from '../../api/datetime-presets';
 import type { SSRPAllPreset, SSRPParamPreset } from '../../api/datetime-presets';
+import type { TTSPresetVoiceDesignV5 } from '../../api/tts';
 import { formatLabelValue, joinNames, resolveMessage, type I18NCatalog } from '../../api/i18n';
 import { PREPARE_PANEL_I18N_KEYS, PREPARE_PANEL_TEXT_FALLBACK_JA, SETTINGS_VIEW_I18N_KEYS, SETTINGS_VIEW_TEXT_FALLBACK_JA, SSRP_I18N_KEYS, SSRP_TEXT_FALLBACK_JA } from '../../constants/i18n';
 import { ImageGenerationSettings, getDefaultImageGenSettings, type ImageGenSettingsState } from './ImageGenerationSettings';
@@ -120,6 +122,8 @@ export interface RolePlaySettingsHandlers {
     getCurrentSettings: () => any;
     loadPreset: (name: string) => Promise<void>;
     applySettings: (settings: any) => void;
+    /** 会話の設定 config は欄へ反映済みとして扱い、欄の内容を置き換えない。欄に未反映の変更を残したまま会話の設定だけを更新するときに使う */
+    markSettingsApplied: (config: any) => void;
 }
 
 // 汎用的な選択肢型
@@ -232,11 +236,14 @@ interface CharacterDetail {
     autoImageGenEnabled?: boolean;
 }
 
-// 選択リスト操作の共通ヘルパー（最後の要素を選択したら空スロットを追加、最大5件）
+// 1 項目（世界観・舞台・シチュエーション・性格など）で選べる設定の数の上限
+const MAX_SELECTIONS = 20;
+
+// 選択リスト操作の共通ヘルパー（最後の要素を選択したら、上限まで空スロットを追加）
 function listWithChange(idx: number, val: string, list: string[]): string[] {
     const next = [...list];
     next[idx] = val;
-    if (val && idx === next.length - 1 && next.length < 5) next.push('');
+    if (val && idx === next.length - 1 && next.length < MAX_SELECTIONS) next.push('');
     return next;
 }
 
@@ -273,7 +280,7 @@ const EMPTY_OPTIONS: Option[] = [];
 const PANEL_FIELD_CLASS = 'w-full bg-surface border border-line-strong text-fg rounded-ui text-sm px-3 py-2 outline-none focus:border-accent transition-colors';
 const PANEL_HEADING_CLASS = 'font-head text-xs font-bold tracking-wider text-fg-muted';
 // 会話に入れられるキャラの数の上限
-const MAX_CHARACTERS = 5;
+const MAX_CHARACTERS = 20;
 // キャラ選択の窓を「キャラを追加」で開いたときの印（差し替えのときは枠の位置を入れる）
 const ADD_CHARACTER_SLOT = -1;
 
@@ -373,6 +380,9 @@ interface CharacterDetailPanelProps {
     // 会話設定側VoiceDesign（値の正本は RolePlaySettings の voiceDesignByCharacter state。要件6.5）
     presetVoiceDesign?: { mode: 'append' | 'replace'; text: string };
     onPresetVoiceDesignChange?: (charPath: string, value: { mode: 'append' | 'replace'; text: string }) => void;
+    // 同じく会話設定側の声の説明のうち、v5 のモデル用（値の正本は voiceDesignV5ByCharacter state）
+    presetVoiceDesignV5?: TTSPresetVoiceDesignV5;
+    onPresetVoiceDesignV5Change?: (charPath: string, value: TTSPresetVoiceDesignV5) => void;
     onUpdateCorrelation: (charPath: string, idx: number, field: keyof Correlation, val: any) => void;
     onUpdateParamGroup: (charPath: string, groupId: string, updates: Partial<ParameterGroupState>) => void;
     onUpdateParamValue: (charPath: string, groupId: string, elementId: string, value: any) => void;
@@ -411,6 +421,8 @@ const CharacterDetailPanel = React.memo<CharacterDetailPanelProps>(({
     onOpenTTSSettings,
     presetVoiceDesign,
     onPresetVoiceDesignChange,
+    presetVoiceDesignV5,
+    onPresetVoiceDesignV5Change,
     onUpdateCorrelation,
     onUpdateParamGroup,
     onUpdateParamValue,
@@ -688,7 +700,7 @@ const CharacterDetailPanel = React.memo<CharacterDetailPanelProps>(({
                                                 onUpdateDetail(charPath, d => {
                                                     const next = [...((d[field] as string[] | undefined) || arr)];
                                                     next[idx] = e.target.value;
-                                                    if (e.target.value && idx === next.length - 1 && next.length < 5) next.push('');
+                                                    if (e.target.value && idx === next.length - 1 && next.length < MAX_SELECTIONS) next.push('');
                                                     return { ...d, [field]: next };
                                                 });
                                             }}
@@ -848,6 +860,10 @@ const CharacterDetailPanel = React.memo<CharacterDetailPanelProps>(({
                                 onPresetVoiceDesignChange={onPresetVoiceDesignChange
                                     ? value => onPresetVoiceDesignChange(charPath, value)
                                     : undefined}
+                                presetVoiceDesignV5={presetVoiceDesignV5}
+                                onPresetVoiceDesignV5Change={onPresetVoiceDesignV5Change
+                                    ? value => onPresetVoiceDesignV5Change(charPath, value)
+                                    : undefined}
                             />
                         )}
 
@@ -949,6 +965,8 @@ export const RolePlaySettings = React.forwardRef<RolePlaySettingsHandlers, RoleP
 
     // 会話設定側VoiceDesign（キーはキャラ.mdパス。キャラ差し替えでは初期化しない。要件6.5）
     const [voiceDesignByCharacter, setVoiceDesignByCharacter] = useState<Record<string, { mode: 'append' | 'replace'; text: string }>>({});
+    // 同じく会話設定側の声の説明のうち、v5 のモデル用（声質と話し方）。キーの規約は上と同じ。
+    const [voiceDesignV5ByCharacter, setVoiceDesignV5ByCharacter] = useState<NonNullable<SSRPAllPreset['voiceDesignV5ByCharacter']>>({});
 
     // キャラクター側の設定紐づけ（linked_settings.json）。
     // ファイルの自動投入は「キャラクター選択モーダルで明示的に選んだ」ときだけ行うため、
@@ -961,7 +979,15 @@ export const RolePlaySettings = React.forwardRef<RolePlaySettingsHandlers, RoleP
     const [parameterSchema, setParameterSchema] = useState<ParameterSchema | null>(null);
     // スキーマ一覧と選択用
     const [schemaList, setSchemaList] = useState<Array<{ id: string, name: { ja: string, en?: string } }>>([]);
-    const [selectedSchemaId, setSelectedSchemaId] = useState<string>('');
+    const [selectedSchemaId, setSelectedSchemaIdState] = useState<string>('');
+    // 読み込みを待つ処理の中から、今選んでいる項目設定を確かめるために使う
+    const selectedSchemaIdRef = React.useRef('');
+    const setSelectedSchemaId = (id: string) => {
+        selectedSchemaIdRef.current = id;
+        setSelectedSchemaIdState(id);
+    };
+    // 欄へ最後に入れた会話の設定。同じものを入れ直して、欄の未反映の変更を消さないために使う
+    const appliedInitialSettingsRef = React.useRef<any>(null);
 
     // 方式C固定（旧方式A/B廃止済み）
     const [selectedDirectiveMode, setSelectedDirectiveMode] = useState<'A' | 'B' | 'C'>('C');
@@ -1174,6 +1200,7 @@ export const RolePlaySettings = React.forwardRef<RolePlaySettingsHandlers, RoleP
         setUserName(restoredUserName);
 
         setVoiceDesignByCharacter(settings.voiceDesignByCharacter || {});
+        setVoiceDesignV5ByCharacter(settings.voiceDesignV5ByCharacter || {});
         setTempCharacters(settings.tempCharacters && typeof settings.tempCharacters === 'object' ? settings.tempCharacters : {});
 
         if (settings.characterDetails) {
@@ -1255,16 +1282,22 @@ export const RolePlaySettings = React.forwardRef<RolePlaySettingsHandlers, RoleP
     // 初期化
     useEffect(() => {
         const init = async () => {
+            // 会話の設定は、一覧の読み込みを待つ間の変更を上書きしないよう最初に入れる
+            if (initialSettings && appliedInitialSettingsRef.current !== initialSettings) {
+                appliedInitialSettingsRef.current = initialSettings;
+                applySettings(initialSettings);
+            }
+
             // パラメータスキーマを読み込み
             try {
                 const schemas = await getParameterSchemas();
                 setSchemaList(schemas.map(s => ({ id: s.id, name: s.name })));
                 if (schemas.length > 0) {
-                    // 初期設定またはセッション復元時のスキーマを選択
-                    const targetSchemaId = initialSettings?.parameterSchemaId || schemas[0].id;
+                    // まだ何も選んでいないときだけ、一覧の先頭を選ぶ
+                    const targetSchemaId = selectedSchemaIdRef.current || schemas[0].id;
                     setSelectedSchemaId(targetSchemaId);
                     const schema = await getParameterSchema(targetSchemaId);
-                    setParameterSchema(schema);
+                    if (selectedSchemaIdRef.current === targetSchemaId) setParameterSchema(schema);
                 }
             } catch (error) {
                 console.warn('[RolePlaySettings] Failed to load parameter schema:', error);
@@ -1281,10 +1314,6 @@ export const RolePlaySettings = React.forwardRef<RolePlaySettingsHandlers, RoleP
             }
             if (globalSettings.isMenuPinned !== undefined) {
                 setIsPinned(globalSettings.isMenuPinned);
-            }
-
-            if (initialSettings) {
-                applySettings(initialSettings);
             }
 
             await reloadPresetsAndSchemas();
@@ -1643,6 +1672,9 @@ export const RolePlaySettings = React.forwardRef<RolePlaySettingsHandlers, RoleP
                     });
             }
         },
+        markSettingsApplied: (config: any) => {
+            appliedInitialSettingsRef.current = config;
+        },
         getCurrentSettings: () => {
             // SSRPモードでは、UI上で選択された方式を使用
             const mode = selectedDirectiveMode;
@@ -1652,6 +1684,7 @@ export const RolePlaySettings = React.forwardRef<RolePlaySettingsHandlers, RoleP
                 tempCharacters,
                 characterDetails,
                 voiceDesignByCharacter,
+                voiceDesignV5ByCharacter,
                 situations: selectedSituations.filter(Boolean),
                 users: selectedUsers.filter(Boolean),
                 worlds: selectedWorlds.filter(Boolean),
@@ -1699,6 +1732,7 @@ export const RolePlaySettings = React.forwardRef<RolePlaySettingsHandlers, RoleP
             tempCharacters,
             characterDetails,
             voiceDesignByCharacter,
+            voiceDesignV5ByCharacter,
             situations: selectedSituations.filter(Boolean),
             users: selectedUsers.filter(Boolean),
             worlds: selectedWorlds.filter(Boolean),
@@ -1797,6 +1831,7 @@ export const RolePlaySettings = React.forwardRef<RolePlaySettingsHandlers, RoleP
                 writingStyles: selectedWritingStyles.filter(ws => ws),
                 characterDetails,
                 voiceDesignByCharacter,
+                voiceDesignV5ByCharacter,
                 directiveMode: selectedDirectiveMode,
                 parameterSchemaId: selectedSchemaId,
                 dateTimeSettings,
@@ -1929,7 +1964,7 @@ export const RolePlaySettings = React.forwardRef<RolePlaySettingsHandlers, RoleP
 
     // SSRP全体プリセットの削除
     const handleDeleteSSRPAllPreset = async (name: string) => {
-        if (!confirm(formatText(t(SSRP_I18N_KEYS.deletePresetConfirm), { name }))) return;
+        if (!(await showConfirm(formatText(t(SSRP_I18N_KEYS.deletePresetConfirm), { name })))) return;
         await deleteSSRPAllPreset(backendUrl, name);
         setSSRPAllPresets(await listSSRPAllPresets(backendUrl));
         if (selectedSSRPAllPreset === name) {
@@ -1958,6 +1993,9 @@ export const RolePlaySettings = React.forwardRef<RolePlaySettingsHandlers, RoleP
     // 会話設定側VoiceDesignの更新（キーはキャラ.mdパス。characterDetails と同じキー規約）。
     const updateVoiceDesignForCharacter = useCallback((charPath: string, value: { mode: 'append' | 'replace'; text: string }) => {
         setVoiceDesignByCharacter(prev => ({ ...prev, [charPath]: value }));
+    }, []);
+    const updateVoiceDesignV5ForCharacter = useCallback((charPath: string, value: TTSPresetVoiceDesignV5) => {
+        setVoiceDesignV5ByCharacter(prev => ({ ...prev, [charPath]: value }));
     }, []);
 
     // 声の紐づけも、素材づくりのキャラのタブでそのキャラを選んで開く
@@ -2514,6 +2552,8 @@ export const RolePlaySettings = React.forwardRef<RolePlaySettingsHandlers, RoleP
                         onOpenTTSSettings={ttsSettingsVisible && !isTempCharacterPath(detailTarget) ? openTTSSettingsForCharacter : undefined}
                         presetVoiceDesign={voiceDesignByCharacter[detailTarget]}
                         onPresetVoiceDesignChange={ttsSettingsVisible && !isTempCharacterPath(detailTarget) ? updateVoiceDesignForCharacter : undefined}
+                        presetVoiceDesignV5={voiceDesignV5ByCharacter[detailTarget]}
+                        onPresetVoiceDesignV5Change={ttsSettingsVisible && !isTempCharacterPath(detailTarget) ? updateVoiceDesignV5ForCharacter : undefined}
                         onUpdateCorrelation={updateCorrelation}
                         onUpdateParamGroup={updateCharacterParamGroup}
                         onUpdateParamValue={updateCharacterParamValue}
@@ -2646,6 +2686,7 @@ export const RolePlaySettings = React.forwardRef<RolePlaySettingsHandlers, RoleP
                 searchPlaceholder={t(SSRP_I18N_KEYS.searchPlaceholder)}
                 noMatchTemplate={t(SSRP_I18N_KEYS.noMatch)}
                 options={relationshipOptions}
+                selectedValue={selectingRelation ? characterDetails[selectingRelation.charPath]?.correlations[selectingRelation.targetIdx]?.relationship : undefined}
                 onSelect={(val) => {
                     if (selectingRelation) {
                         updateCorrelation(selectingRelation.charPath, selectingRelation.targetIdx, 'relationship', val);
@@ -2664,6 +2705,7 @@ export const RolePlaySettings = React.forwardRef<RolePlaySettingsHandlers, RoleP
                 noMatchTemplate={t(SSRP_I18N_KEYS.noMatch)}
                 searchable
                 options={ssrpAllPresets.map(p => ({ label: p, value: p }))}
+                selectedValue={selectedSSRPAllPreset || undefined}
                 onSelect={(val) => {
                     if (val) {
                         handleLoadSSRPAllPreset(val);

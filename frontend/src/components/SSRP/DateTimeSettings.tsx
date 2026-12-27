@@ -30,6 +30,7 @@ import {
     type DateTimeGroupPreset
 } from '../../api/datetime-presets';
 import { resolveMessage, type I18NCatalog } from '../../api/i18n';
+import { showConfirm } from '../AppDialogHost';
 import {
     DATE_TIME_SETTINGS_I18N_KEYS,
     DATE_TIME_SETTINGS_TEXT_FALLBACK_JA,
@@ -213,7 +214,7 @@ export const DateTimeSettings: React.FC<DateTimeSettingsProps> = ({
 
     const handleDeleteDateTimePreset = async () => {
         if (!selectedPreset) return;
-        if (!confirm(formatText(t(DATE_TIME_SETTINGS_I18N_KEYS.deletePresetConfirm), { name: selectedPreset }))) return;
+        if (!(await showConfirm(formatText(t(DATE_TIME_SETTINGS_I18N_KEYS.deletePresetConfirm), { name: selectedPreset })))) return;
         const success = await deleteDateTimePreset(backendUrl, selectedPreset);
         if (success) {
             await loadPresets();
@@ -258,7 +259,7 @@ export const DateTimeSettings: React.FC<DateTimeSettingsProps> = ({
 
     const handleDeleteGroupPreset = async () => {
         if (!selectedGroupPreset) return;
-        if (!confirm(formatText(t(DATE_TIME_SETTINGS_I18N_KEYS.deleteGroupPresetConfirm), { name: selectedGroupPreset }))) return;
+        if (!(await showConfirm(formatText(t(DATE_TIME_SETTINGS_I18N_KEYS.deleteGroupPresetConfirm), { name: selectedGroupPreset })))) return;
         const success = await deleteDateTimeGroupPreset(backendUrl, selectedGroupPreset);
         if (success) {
             await loadGroupPresets();

@@ -9,6 +9,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { EmotionCatalogEntry } from '../../api/emotion-catalog';
+import { scrollListToSelected } from '../../lib/listScroll';
 
 interface Props {
     emotions: EmotionCatalogEntry[];
@@ -22,7 +23,13 @@ interface Props {
 export const EmotionDropdown: React.FC<Props> = ({ emotions, value, onChange, disabledSuffix = '', disabled = false }) => {
     const [isOpen, setIsOpen] = useState(false);
     const rootRef = useRef<HTMLDivElement>(null);
+    const listRef = useRef<HTMLDivElement>(null);
     const selected = emotions.find(e => e.name === value);
+
+    // 開いたときは、選択中の行が見える位置まで一覧を送る。
+    useEffect(() => {
+        if (isOpen) scrollListToSelected(listRef.current);
+    }, [isOpen]);
 
     useEffect(() => {
         if (!isOpen) return;
@@ -48,13 +55,14 @@ export const EmotionDropdown: React.FC<Props> = ({ emotions, value, onChange, di
                 <ChevronDown size={16} className="text-fg-muted shrink-0 ml-1" />
             </button>
             {isOpen && (
-                <div className="absolute z-20 mt-1 w-full max-h-64 overflow-y-auto custom-scrollbar bg-surface border border-line-strong rounded-lg shadow-xl">
+                <div ref={listRef} className="absolute z-20 mt-1 w-full max-h-64 overflow-y-auto custom-scrollbar bg-surface border border-line-strong rounded-lg shadow-xl">
                     {emotions.map(emotion => {
                         const isSelected = emotion.name === value;
                         return (
                             <button
                                 key={emotion.name}
                                 type="button"
+                                data-selected={isSelected || undefined}
                                 onClick={() => { onChange(emotion.name); setIsOpen(false); }}
                                 className={`w-full text-left px-3 py-2 transition-colors ${isSelected ? 'bg-accent-soft text-fg' : 'text-fg hover:bg-surface-2'}`}
                             >

@@ -25,8 +25,8 @@ import (
 	"alslime/internal/logging"
 )
 
-// startupTimeout はモジュールのポート報告を待つ上限。
-const startupTimeout = 15 * time.Second
+// startupTimeout はモジュールのポート報告を待つ上限（テストで短くするため変数）。
+var startupTimeout = 15 * time.Second
 
 // stopTimeout は stdin クローズによる自主終了を待つ上限（超過で Kill）。
 // TTS モジュールは終了時に、自分が起動した Irodori-TTS のモデル解放とプロセス停止まで
@@ -177,7 +177,17 @@ func (m *Manager) stop() {
 	}
 }
 
+// start はモジュールを起動し、接続先が決まるまで待つ。
+// 起動した後に失敗したときは、使われないプロセスが残らないよう止めてから失敗を返す。
 func (m *Manager) start(ctx context.Context) error {
+	if err := m.launch(ctx); err != nil {
+		m.stop()
+		return err
+	}
+	return nil
+}
+
+func (m *Manager) launch(ctx context.Context) error {
 	cmd := exec.CommandContext(ctx, m.cfg.ExePath,
 		"--workspace", m.cfg.Workspace,
 		"--port", "0",

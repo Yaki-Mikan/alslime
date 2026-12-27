@@ -28,7 +28,9 @@ vi.mock('../../../api/comfyui', async importOriginal => {
 });
 vi.mock('../../../api/characters', () => ({ getEmotionPrompts: vi.fn(), saveEmotionPrompts: vi.fn() }));
 vi.mock('../../comfyui/PlaceholderPresetModal', () => ({ PlaceholderPresetModal: () => null }));
-vi.mock('../../comfyui/apiservice/NovelAIPresetSection', () => ({ NovelAIPresetSection: () => <div data-testid="api-presets" /> }));
+vi.mock('../../comfyui/apiservice/NovelAIPresetSection', () => ({ NovelAIPresetSection: ({ presets, onPresetsChanged }: { presets: { name: string }[]; onPresetsChanged: () => Promise<void> }) => (
+    <button data-testid="api-presets" onClick={() => void onPresetsChanged()}>{presets.map(p => p.name).join()}</button>
+) }));
 
 const CONFIG = { defaultTemplateId: 'wf-a', workflowByDirectiveMode: { danbooru_only: 'wf-b' }, imageBackend: 'comfyui' };
 const EMOTION = { version: 1, workflow: 'wf-b', emotions: { smile: [{ title: 't', prompt: 'p' }] } };
@@ -111,5 +113,18 @@ describe('素材づくりの画像生成のタブ', () => {
         expect(screen.queryByText('wf-c')).toBeNull();
         await user.click(screen.getByRole('radio', { name: 'ComfyUI' }));
         await waitFor(() => expect(screen.getAllByText('wf-c').length).toBeGreaterThan(0));
+    });
+
+    it('生成プリセットの一覧の読み直しに失敗しても、今の一覧を残す', async () => {
+        const user = userEvent.setup();
+        vi.mocked(listApiServicePresets).mockResolvedValueOnce([{ name: '夕景' }] as never);
+        await renderTab();
+        await user.click(screen.getByRole('radio', { name: 'APIサービス' }));
+        const section = await screen.findByTestId('api-presets');
+        await waitFor(() => expect(section).toHaveTextContent('夕景'));
+        vi.mocked(listApiServicePresets).mockRejectedValueOnce(new Error('切断'));
+        await user.click(section);
+        await waitFor(() => expect(listApiServicePresets).toHaveBeenCalledTimes(2));
+        expect(await screen.findByTestId('api-presets')).toHaveTextContent('夕景');
     });
 });

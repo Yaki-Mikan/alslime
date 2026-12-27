@@ -15,6 +15,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"strings"
 
 	"alslime/internal/api/apierror"
 	"alslime/internal/api/apiresponse"
@@ -51,6 +52,10 @@ type Deps struct {
 	// サイドカーモードの本体は ComfyUI 実装を持たないため、共通ワークスペースの設定ファイルを
 	// 直接読む ReadSplitImageJob を渡す。
 	SplitImageJob func() bool
+	// StoredAnalysisBackend は、チャットバブルに今の生成方式用の AI 分析結果が保持されていれば、
+	// その生成方式（coreapi.ImageBackendComfyUI / ImageBackendAPI）と true を返す（nil なら
+	// 保持を見ない）。SplitImageJob と同じ理由で、設定ファイルと保持ファイルを直接読む関数を渡す。
+	StoredAnalysisBackend func(sessionID, messageID, turnID string, turnIndex *int) (string, bool)
 	// Module はモジュールへの接続先解決。
 	Module ModuleTarget
 }
@@ -147,36 +152,33 @@ func handleGenerateFromChat(deps Deps) http.HandlerFunc {
 			apierror.Write(w, apierror.BadRequestKey(i18n.KeyErrorInvalidJSONBody))
 			return
 		}
+		payload := coreapi.ImageGeneratePayload{
+			SessionID:     req.SessionID,
+			MessageID:     req.MessageID,
+			TurnID:        req.TurnID,
+			TurnIndex:     req.TurnIndex,
+			CharacterName: req.CharacterName,
+			TemplateName:  req.TemplateName,
+			PresetName:    req.PresetName,
+			AITags:        req.AITags,
+			DirectTags:    req.DirectTags,
+			SelectedKeys:  req.SelectedKeys,
+		}
 		kind := models.KindAntigravity
 		if deps.TagJudgeKind != nil {
 			kind = deps.TagJudgeKind()
 		}
-		// 分離モードでは分析ジョブだけを投入し、生成ジョブは分析の完了時に後続として積まれる。
-		jobType := jobsvc.TypeImageGen
-		label := i18n.KeyLabelImageGeneration
-		if deps.SplitImageJob != nil && deps.SplitImageJob() {
-			jobType = jobsvc.TypeImageAnalyze
-			label = i18n.KeyLabelImageAnalysis
+		// 押したチャットバブルに今の生成方式用の AI 分析結果が保持されていれば分析 AI を使わない
+		// ため、分析 AI の枠ではなく生成の枠に積み、未分析のバブルの分析を待たずに進める。
+		if deps.StoredAnalysisBackend != nil {
+			if backend, ok := deps.StoredAnalysisBackend(req.SessionID, req.MessageID, req.TurnID, req.TurnIndex); ok {
+				kind = coreapi.ImageRenderKind(backend)
+				payload.UseStoredAnalysis = true
+			}
 		}
-		added := deps.Queue.Add(jobsvc.Spec{
-			Type:      jobType,
-			Kind:      kind,
-			Label:     label,
-			SessionID: req.SessionID,
-			DedupeKey: coreapi.ImageGenDedupeKey(req.SessionID, req.MessageID, req.TurnID, req.TurnIndex),
-			Payload: coreapi.ImageGeneratePayload{
-				SessionID:     req.SessionID,
-				MessageID:     req.MessageID,
-				TurnID:        req.TurnID,
-				TurnIndex:     req.TurnIndex,
-				CharacterName: req.CharacterName,
-				TemplateName:  req.TemplateName,
-				PresetName:    req.PresetName,
-				AITags:        req.AITags,
-				DirectTags:    req.DirectTags,
-				SelectedKeys:  req.SelectedKeys,
-			},
-		})
+		// 分離モードでは分析ジョブだけを投入し、生成ジョブは分析の完了時に後続として積まれる。
+		split := deps.SplitImageJob != nil && deps.SplitImageJob()
+		added := deps.Queue.Add(coreapi.ImageGenerateSpec(payload, split, kind))
 		if added.MaintenanceRejected {
 			apierror.Write(w, apierror.NewKey(http.StatusConflict, i18n.KeyErrorUpdateMaintenance))
 			return
@@ -218,3 +220,45 @@ func ReadSplitImageJob(path string) bool {
 // splitImageJobMode は ComfyUI 設定の imageJobMode で「分析と生成を分ける」を表す値
 // （core 側の comfyui.ImageJobModeSplit と同じ文字列）。
 const splitImageJobMode = "split"
+
+// ReadImageBackend は ComfyUI 設定ファイルを直接読み、選択中の生成方式を返す。
+// 読めない・項目が無い・未知の値は ComfyUI 連携（core 側の設定の正規化と同じ扱い）。
+func ReadImageBackend(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return coreapi.ImageBackendComfyUI
+	}
+	var cfg struct {
+		ImageBackend string `json:"imageBackend"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return coreapi.ImageBackendComfyUI
+	}
+	if strings.TrimSpace(cfg.ImageBackend) == coreapi.ImageBackendAPI {
+		return coreapi.ImageBackendAPI
+	}
+	return coreapi.ImageBackendComfyUI
+}
+
+// ReadImageAnalysisSide は ComfyUI 設定ファイルを直接読み、選択中の生成方式と使用モデルに
+// 対応する、保持した AI 分析結果の区分を返す（使用モデルが読めなければ既定のモデルの区分）。
+func ReadImageAnalysisSide(path string) string {
+	backend := ReadImageBackend(path)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return coreapi.ImageAnalysisSide(backend, "")
+	}
+	var cfg struct {
+		APIServiceSettings map[string]struct {
+			Model string `json:"model"`
+		} `json:"apiServiceSettings"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return coreapi.ImageAnalysisSide(backend, "")
+	}
+	return coreapi.ImageAnalysisSide(backend, cfg.APIServiceSettings[novelAIServiceID].Model)
+}
+
+// novelAIServiceID は ComfyUI 設定の apiServiceSettings で NovelAI を表す鍵
+// （core 側の comfyui.APIServiceNovelAI と同じ文字列）。
+const novelAIServiceID = "novelai"

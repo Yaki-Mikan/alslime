@@ -85,7 +85,9 @@ export const WorkflowTab: React.FC<WorkflowTabProps> = ({ backendUrl, uiCatalog,
     }, [backendUrl]);
 
     const reloadApiPresets = useCallback(async () => {
-        setApiPresets(await listApiServicePresets(backendUrl, apiService).catch(() => [] as NovelAIPreset[]));
+        // 読めなかったときは今の一覧のままにする（空にすると、選んでいるプリセットと編集中の内容まで消える）
+        const list = await listApiServicePresets(backendUrl, apiService).catch(() => null);
+        if (list) setApiPresets(list);
     }, [backendUrl, apiService]);
 
     useEffect(() => {

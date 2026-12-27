@@ -16,9 +16,13 @@ package jsonstore
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"syscall"
+	"time"
 )
 
 // defaultIndent は保存時の既定 JSON インデント。
@@ -139,8 +143,44 @@ func writeAtomicMode(path, dir string, data []byte, mode *os.FileMode) error {
 		return fmt.Errorf("一時ファイル close に失敗 (%s): %w", tmpName, err)
 	}
 
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := replaceFile(tmpName, path); err != nil {
 		return fmt.Errorf("rename に失敗 (%s -> %s): %w", tmpName, path, err)
 	}
 	return nil
+}
+
+const (
+	// replaceRetryLimit は置き換えをやり直し続ける時間の上限。
+	replaceRetryLimit = time.Second
+	// replaceRetryInterval は置き換えをやり直す間隔。
+	replaceRetryInterval = 10 * time.Millisecond
+)
+
+// replaceFile は oldPath を newPath へ置き換える。
+//
+// Windows では、ほかの処理が newPath を開いている一瞬だけ置き換えが断られる。
+// 読み終わるのを待てば通るため、その失敗に限って短い間やり直す。
+func replaceFile(oldPath, newPath string) error {
+	deadline := time.Now().Add(replaceRetryLimit)
+	for {
+		err := os.Rename(oldPath, newPath)
+		if err == nil || !isFileInUse(err) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(replaceRetryInterval)
+	}
+}
+
+// Windows のエラー番号。ほかの OS では同じ番号が別の意味になるため、判定は Windows だけで行う。
+const (
+	windowsErrAccessDenied     = syscall.Errno(5)
+	windowsErrSharingViolation = syscall.Errno(32)
+)
+
+// isFileInUse は、ほかの処理がファイルを開いているために断られた失敗かを返す。
+func isFileInUse(err error) bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	return errors.Is(err, windowsErrAccessDenied) || errors.Is(err, windowsErrSharingViolation)
 }

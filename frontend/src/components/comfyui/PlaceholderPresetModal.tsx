@@ -16,6 +16,7 @@ import {
 } from '../../api/comfyui';
 import type { PlaceholderPreset, PlaceholderEntry } from '../../api/comfyui';
 import { createComfyUIText, formatComfyText } from './i18n';
+import { showConfirm } from '../AppDialogHost';
 import type { I18NCatalog } from '../../api/i18n';
 import { PlaceholderEntriesEditor } from './PlaceholderEntriesEditor';
 import { CollapsibleSection } from '../settings/CollapsibleSection';
@@ -111,7 +112,7 @@ export const PlaceholderPresetModal: React.FC<Props> = ({
 
     const handleDelete = useCallback(async () => {
         if (selected === NEW_PRESET) return;
-        if (!window.confirm(formatComfyText(PLACEHOLDER_PRESET.MESSAGES.DELETE_CONFIRM, { name: selected }))) return;
+        if (!(await showConfirm(formatComfyText(PLACEHOLDER_PRESET.MESSAGES.DELETE_CONFIRM, { name: selected })))) return;
         setMessage(null);
         try {
             await deletePlaceholderPreset(backendUrl, selected);

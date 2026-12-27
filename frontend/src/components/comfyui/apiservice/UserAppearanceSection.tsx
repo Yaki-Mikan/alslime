@@ -20,15 +20,15 @@ import type { ApiServiceId, CharacterApiServiceConfig, ReferenceImage, UserAppea
 import type { I18NCatalog } from '../../../api/i18n';
 import { createComfyUIText } from '../i18n';
 import { CharacterApiServiceFields } from './CharacterApiServiceFields';
-import { useApiReferenceDisabledNote } from './useApiReferenceSupport';
+import { useApiReferenceNotes } from './useApiReferenceSupport';
 
 interface UserAppearanceSectionProps {
     backendUrl: string;
     uiCatalog?: I18NCatalog | null;
     service: ApiServiceId;
     active: boolean;
-    /** 参照画像が使えないモデルのときの注記（無効表示）。指定が無ければこの部品が判定する */
-    referenceDisabledNote?: string;
+    /** 参照画像が使えないモデルのときの注記（登録・編集はできる）。指定が無ければこの部品が判定する */
+    referenceUnsupportedNote?: string;
     /** 変わるたびに参照画像の可否を読み直す印（使用モデルの切り替え後など） */
     referenceRefreshKey?: unknown;
     hideHeading?: boolean;
@@ -49,16 +49,16 @@ export const UserAppearanceSection: React.FC<UserAppearanceSectionProps> = ({
     uiCatalog = null,
     service,
     active,
-    referenceDisabledNote,
+    referenceUnsupportedNote,
     referenceRefreshKey,
     hideHeading = false,
 }) => {
     const { CHARACTER, COMMON, SECTION_NAMES } = createComfyUIText(uiCatalog);
     // 親から注記が来なければ、全体の設定で選ばれている使用モデルで参照画像の可否を判定する。
-    const autoReferenceNote = useApiReferenceDisabledNote(backendUrl, service, active && referenceDisabledNote === undefined, uiCatalog, {
+    const autoReferenceNotes = useApiReferenceNotes(backendUrl, service, active && referenceUnsupportedNote === undefined, uiCatalog, {
         refreshKey: referenceRefreshKey,
     });
-    const effectiveReferenceNote = referenceDisabledNote ?? autoReferenceNote;
+    const effectiveReferenceNote = referenceUnsupportedNote ?? autoReferenceNotes.unsupported;
     const [appearance, setAppearance] = useState<UserAppearance>(emptyAppearance());
     const [namesText, setNamesText] = useState('');
     const [isLoading, setIsLoading] = useState(false);
@@ -183,6 +183,7 @@ export const UserAppearanceSection: React.FC<UserAppearanceSectionProps> = ({
     };
 
     const fields: CharacterApiServiceConfig = {
+        gender: appearance.gender,
         characterPrompt: appearance.characterPrompt,
         physicalFeatures: appearance.physicalFeatures,
         outfits: appearance.outfits ?? [],
@@ -236,7 +237,8 @@ export const UserAppearanceSection: React.FC<UserAppearanceSectionProps> = ({
                                 forgetAuthedUrl(getUserReferenceImageUrl(backendUrl, service, id));
                                 return (refs) => refs.filter((ref) => ref.id !== id);
                             }),
-                            disabledNote: effectiveReferenceNote,
+                            unsupportedNote: effectiveReferenceNote,
+                            costumeNote: autoReferenceNotes.costumeUnsupported,
                         }}
                     />
                     <div className="flex items-center justify-end gap-2 text-xs min-h-[1.25rem]">

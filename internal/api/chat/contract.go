@@ -7,7 +7,7 @@ const (
 	routeSubmit     = "/chat/submit"
 	routeStatus     = "/chat/status/{jobId}"
 	routeRegenerate = "/regenerate"
-	routeAbort      = "/abort"
+	routeSummarize  = "/summarize"
 	pathParamJobID  = "jobId"
 )
 
@@ -26,17 +26,7 @@ const (
 	errKeyJobNotFound       = i18n.KeyErrorJobNotFound
 	errKeyAlreadyProcessing = i18n.KeyErrorAlreadyProcessing
 	msgKeyProcessing        = i18n.KeyMessageProcessing
-	msgKeyProcessAborted    = i18n.KeyMessageProcessAborted
-	msgKeyNoActiveProcess   = i18n.KeyMessageNoActiveProcess
 	labelKeyRegenerate      = i18n.KeyLabelRegenerate
 	labelKeyChat            = i18n.KeyLabelChat
+	labelKeySummarize       = i18n.KeyLabelSummarize
 )
-
-// abortResponse は /api/abort のレスポンス。
-// Message は互換用に i18n キーを入れ、UI は MessageKey を優先する。
-type abortResponse struct {
-	Success    bool   `json:"success"`
-	Message    string `json:"message"`
-	MessageKey string `json:"messageKey"`
-	Count      int    `json:"count,omitempty"`
-}

@@ -21,6 +21,7 @@ import { DEFAULT_SETTINGS, normalizeSettings } from '../types/Settings';
 import type { Settings as SettingsType } from '../types/Settings';
 import { useAppearance } from '../hooks/useAppearance';
 import { JobProgressModal } from './JobProgressModal';
+import { AppDialogHost, showAlert, showConfirm } from './AppDialogHost';
 import type { MaterialRequest } from './material/MaterialView';
 import { TagJudgeWorkflowDrawerPanel } from './comfyui/TagJudgeWorkflowDrawerPanel';
 import { ImageGenDrawerControls } from './comfyui/ImageGenDrawerControls';
@@ -32,6 +33,7 @@ import { MODULE_COMFY, MODULE_TTS } from '../api/sponsor';
 import { useComfyModuleActive } from '../hooks/useComfyModuleActive';
 import { useTTSModuleActive } from '../hooks/useTTSModuleActive';
 import { getTTSEmojiList } from '../api/tts';
+import type { TTSPresetVoiceDesign, TTSPresetVoiceDesignV5 } from '../api/tts';
 import { MessageList } from './chat/MessageList';
 import { MuseLoginModal } from './MuseLoginModal';
 
@@ -40,12 +42,16 @@ import { ChatHeader } from './chat/ChatHeader';
 import { AIUsagePanel } from './chat/AIUsagePanel';
 import { useAIUsage } from '../hooks/useAIUsage';
 import { ChatEmptyState } from './chat/ChatEmptyState';
+import { SummaryModal } from './chat/SummaryModal';
+import { canSummarize, findActiveSummary, supportsSummary } from './chat/conversationSummary';
+import { deleteSummary, updateSummary, type ConversationSummary } from '../api/summary';
 import { HistoryView } from './history/HistoryView';
 import { NavRail, TabBar, type AppNavItem } from './shell/AppNav';
 import { modelTypeForNewSession, resolveRestoredModelSelection } from './chat/sessionModelRestore';
 import { extractCharacterDirectoryName, extractSettingName } from './chat/characterImagePath';
 import { isCharacterSetDifferent, isSSRPConfigDifferent } from './chat/ssrpDiff';
 import { mergeResponseAdvancedSettings } from './chat/responseAdvancedSettings';
+import { mergeStatusPanelDetails } from './chat/statusPanelMerge';
 import { RolePlaySettings } from './SSRP/RolePlaySettings';
 import type { RolePlaySettingsHandlers } from './SSRP/RolePlaySettings';
 import { getGlobalSettings } from '../api/global-settings';
@@ -62,6 +68,7 @@ import {
 import {
     fetchI18NCatalog,
     joinNames,
+    resolveBackendError,
     resolveMessage,
     type I18NCatalog
 } from '../api/i18n';
@@ -76,7 +83,7 @@ import {
 } from '../api/update';
 
 // Hooks
-import { useChat } from '../hooks/useChat';
+import { modelDisplayLabel, useChat } from '../hooks/useChat';
 import { useSession } from '../hooks/useSession';
 import { useTempCharacterImport } from '../hooks/useTempCharacterImport';
 import { usePullToReload } from '../hooks/usePullToReload';
@@ -162,6 +169,24 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
             if (value.mode !== 'replace' && !value.text?.trim()) continue;
             const name = charPath.split('/').pop()?.replace(/\.md$/, '') || charPath;
             byName[name] = value;
+        }
+        return Object.keys(byName).length > 0 ? byName : undefined;
+    }, [currentSessionConfig]);
+    // v5 のモデル用の会話設定側の声の説明。上と同じ写し方で、声質と話し方それぞれに
+    // 「追記モードで本文が空なら効果が無いので送らない」を当てる。
+    const getTTSPresetVoiceDesignV5 = React.useCallback(() => {
+        const byPath = currentSessionConfig?.voiceDesignV5ByCharacter as Record<string, Partial<TTSPresetVoiceDesignV5>> | undefined;
+        if (!byPath) return undefined;
+        const none: TTSPresetVoiceDesign = { mode: 'append', text: '' };
+        const effective = (v?: TTSPresetVoiceDesign): v is TTSPresetVoiceDesign => !!v && (v.mode === 'replace' || !!v.text?.trim());
+        const byName: Record<string, TTSPresetVoiceDesignV5> = {};
+        for (const [charPath, value] of Object.entries(byPath)) {
+            if (!value) continue;
+            const voice = effective(value.voice) ? value.voice : none;
+            const style = effective(value.style) ? value.style : none;
+            if (voice === none && style === none) continue;
+            const name = charPath.split('/').pop()?.replace(/\.md$/, '') || charPath;
+            byName[name] = { voice, style };
         }
         return Object.keys(byName).length > 0 ? byName : undefined;
     }, [currentSessionConfig]);
@@ -362,13 +387,19 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
     // 文体指示の対応絵文字一覧（表示からの常時除去用）。TTS機能が有効なときだけ取得する
     //（除去リストの取得可否はゲートに従う。不通過ユーザーはそもそも文体指示で生成されない）。
     const [ttsEmojiList, setTtsEmojiList] = useState<string[]>([]);
+    // 同じく表示から常時取り除く、v5 のモデル用の範囲を囲むタグの名前の一覧。
+    const [ttsTagList, setTtsTagList] = useState<string[]>([]);
     useEffect(() => {
         if (!isFeatureEnabled(enabledFeatures, FEATURE_TTS)) {
             return;
         }
         let disposed = false;
         getTTSEmojiList(BACKEND_URL)
-            .then(list => { if (!disposed) setTtsEmojiList(list); })
+            .then(list => {
+                if (disposed) return;
+                setTtsEmojiList(list.emojis);
+                setTtsTagList(list.tags);
+            })
             .catch(() => { /* 未接続・未配置時は空のまま（除去なし） */ });
         return () => { disposed = true; };
     }, [enabledFeatures]);
@@ -557,9 +588,13 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
         }
     };
 
+    // 要約文の窓
+    const [isSummaryOpen, setIsSummaryOpen] = useState(false);
+
     // Session Hook
     const {
         sessions,
+        sessionsLoaded,
         currentSessionTitle,
         currentSessionId,
         setCurrentSessionId,
@@ -574,12 +609,15 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
     } = useSession({
         backendUrl: BACKEND_URL,
         catalog: uiCatalog,
-        onSessionChange: (_id, _title) => {
-            // セッション変更時の処理（必要なら）
+        onSessionChange: (id) => {
+            // 番号の無い会話どうしを見分けられるよう、新しい会話を始めたことを伝える
+            if (!id) markNewConversation();
         },
-        onHistoryLoaded: (history) => {
+        onHistoryLoaded: (history, loadedSummaries) => {
             console.log('[Chat] onHistoryLoaded called with', history?.length || 0, 'messages');
             setMessages(history);
+            setSummaries(loadedSummaries);
+            setIsSummaryOpen(false);
         }
     });
 
@@ -621,7 +659,14 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
         regenerateAntigravityThinking,
         regenerateMuseEffort,
         handleSaveEdit,
-        pollJobStatus
+        summaries,
+        setSummaries,
+        isSummarizing,
+        isRegenerating,
+        handleSummarize,
+        pollSummaryJob,
+        pollJobStatus,
+        markNewConversation
     } = useChat({
         backendUrl: BACKEND_URL,
         // セッション設定(directiveModeなど)を優先マージ
@@ -639,6 +684,8 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
             const sentConfig = cloneSSRPConfig(pendingSendSSRPConfigRef.current);
             if (sentConfig) {
                 setCurrentSessionConfig(sentConfig);
+                // 送ったのは欄の内容そのもの。応答を待つ間に欄で変えた内容を、送った時点へ戻さない
+                rolePlaySettingsRef.current?.markSettingsApplied(sentConfig);
                 setSessionHistoryConfig(cloneSSRPConfig(sentConfig));
                 setIsConversationPresetChanged(false);
             }
@@ -654,6 +701,10 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
         },
         onResponseCompleted: (sessionId) => {
             void syncSessionSettingsAfterResponse(sessionId);
+            void fetchSessions();
+        },
+        onHiddenJobFinished: () => {
+            void fetchSessions();
         },
         disableAutoLoadHistory: true, // useSession側でロードするのでuseChat側では無効化
         ssrpSettings: currentSessionConfig,
@@ -661,7 +712,7 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
     });
 
     // Claude・Antigravity の利用制限の残り。起動したときと、応答が返って表示を更新したときに取り直す
-    const aiUsage = useAIUsage(BACKEND_URL, isLoading);
+    const aiUsage = useAIUsage(BACKEND_URL, isLoading || isSummarizing);
 
     useEffect(() => {
         console.log('[Chat] Current settings:', {
@@ -707,6 +758,8 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
         const modelType = modelTypeForNewSession(selectedModelProvider);
         await sessionHandleNewSession(ssrpSettings, modelType);
         setMessages([]); // メッセージクリア
+        setSummaries([]);
+        setIsSummaryOpen(false);
     };
 
     // showChat が偽なら表示中の画面を変えない（再読込の後の自動の開き直し。利用者が開いた設定・素材から戻さない）。
@@ -767,7 +820,11 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
             // 未完了ジョブがあれば直接ポーリングを再開
             if (result?.activeJobId) {
                 console.log('[Chat] Active job detected on resume, starting polling:', result.activeJobId);
-                pollJobStatus(result.activeJobId);
+                if (result.activeJobType === 'summarize') {
+                    void pollSummaryJob(result.activeJobId, session.id);
+                } else {
+                    pollJobStatus(result.activeJobId, 'append', session.id, result.activeJobType === 'regenerate');
+                }
             }
         } finally {
             setIsRestoringSession(false);
@@ -800,10 +857,16 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
         })();
     }, [models]);
 
-    // 履歴の画面を開く（開くたびに一覧を読み直す）
-    const openHistoryView = async () => {
-        await fetchSessions();
+    // 履歴をすぐに出せるよう、起動時に一覧を取っておく
+    useEffect(() => {
+        void fetchSessions();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    // 履歴の画面を開く。手元の一覧をすぐに出し、裏で取り直して差し替える
+    const openHistoryView = () => {
         setActiveView('history');
+        void fetchSessions();
     };
 
     // SSRP設定メニューを開く
@@ -839,6 +902,8 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
     // 読み直さないと状態の欄に古い時刻が残り、そのまま反映すると本体の時刻を古い値で戻してしまう。
     const sessionHistoryConfigRef = React.useRef<any>(null);
     sessionHistoryConfigRef.current = sessionHistoryConfig;
+    const currentSessionConfigRef = React.useRef<any>(null);
+    currentSessionConfigRef.current = currentSessionConfig;
     const syncSessionSettingsAfterResponse = async (sessionId: string) => {
         try {
             const res = await applySSRPSettingsToSession(BACKEND_URL, sessionId, null);
@@ -851,7 +916,9 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                 return;
             }
             // 準備・調整欄に反映していない変更があるときは、それを残して本体が進めた値だけを差し替える
-            setCurrentSessionConfig((prev: any) => mergeResponseAdvancedSettings(prev ?? saved, saved));
+            const nextConfig = mergeResponseAdvancedSettings(currentSessionConfigRef.current ?? saved, saved);
+            setCurrentSessionConfig(nextConfig);
+            rolePlaySettingsRef.current?.markSettingsApplied(nextConfig);
             setSessionHistoryConfig(cloneSSRPConfig(saved));
             rolePlaySettingsRef.current?.applySettings(mergeResponseAdvancedSettings(ui, saved));
         } catch (error) {
@@ -874,6 +941,17 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
         if (currentSessionId) tempImport.watchActive(currentSessionId);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [currentSessionId]);
+
+    // 状態欄での変更を会話の設定へ入れ、準備・調整の欄には未反映の変更を残したまま同じ変更だけを足す。
+    // updater 関数の中から別コンポーネントの状態を更新すると描画中の更新になり
+    // React が反映を保証しないため、先に合成してから両方へ別々に渡す。
+    const applyStatusChange = (configPatch: any, patchForPanel: (panel: any) => any) => {
+        const merged = { ...currentSessionConfig, ...configPatch };
+        const panel = rolePlaySettingsRef.current?.getCurrentSettings() ?? currentSessionConfig;
+        setCurrentSessionConfig(merged);
+        rolePlaySettingsRef.current?.markSettingsApplied(merged);
+        rolePlaySettingsRef.current?.applySettings({ ...panel, ...patchForPanel(panel) });
+    };
 
     // UIの現在SSRP設定を送信時と同じ経路で取得する（lastModel付与込み）
     const collectCurrentSSRPSettings = React.useCallback(() => {
@@ -992,7 +1070,7 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
         } catch (e) {
             console.error('[Chat] Failed to apply SSRP settings to session:', e);
             setApplyToSessionState('idle');
-            window.alert(t(CHAT_VIEW_I18N_KEYS.applyToSessionFailed));
+            void showAlert(t(CHAT_VIEW_I18N_KEYS.applyToSessionFailed));
         }
     };
 
@@ -1071,6 +1149,37 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
         doSend(ssrpSettingsOverride, !shouldUseSessionHistoryConfig);
     };
 
+    // 会話の要約。使うモデルと残る範囲を確かめてから始める
+    const activeSummary = findActiveSummary(messages, summaries);
+    const summaryAvailable = canSummarize(messages, summaries);
+    const requestSummary = async () => {
+        const model = models.find(m => m.id === selectedModel);
+        const label = model ? modelDisplayLabel(model, uiCatalog) : selectedModel;
+        const ok = await showConfirm(
+            t(CHAT_VIEW_I18N_KEYS.summaryConfirmMessage).split('{{model}}').join(label),
+            t(CHAT_VIEW_I18N_KEYS.summaryConfirmTitle),
+        );
+        if (ok) await handleSummarize();
+    };
+    // 要約の変更を保存して画面へ映す。成功したら true
+    const changeSummary = async (change: (sessionId: string) => Promise<ConversationSummary[]>): Promise<boolean> => {
+        if (!currentSessionId) return false;
+        const sessionId = currentSessionId;
+        try {
+            const next = await change(sessionId);
+            if (currentSessionIdRef.current === sessionId) setSummaries(next);
+            return true;
+        } catch (error: any) {
+            const reason = error.response?.data?.messageKey || error.response?.data?.error || error.message;
+            void showAlert(`${t(CHAT_VIEW_I18N_KEYS.saveFailedPrefix)}: ${resolveBackendError(uiCatalog, reason)}`);
+            return false;
+        }
+    };
+    const undoSummary = async (summaryId: string) => {
+        if (!await showConfirm(t(CHAT_VIEW_I18N_KEYS.summaryUndoConfirm), t(CHAT_VIEW_I18N_KEYS.summaryUndo))) return;
+        if (await changeSummary(sessionId => deleteSummary(BACKEND_URL, sessionId, summaryId))) setIsSummaryOpen(false);
+    };
+
     // 確認モーダル: 反映して送信
     const handleApplyConfirmApplyAndSend = async () => {
         const settingsToApply = pendingConfirmSettingsRef.current;
@@ -1091,7 +1200,7 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
         } catch (e) {
             // 反映に失敗したのに送信すると「反映されたつもり」の会話が進むため中断する
             console.error('[Chat] Failed to apply SSRP settings before send:', e);
-            window.alert(t(CHAT_VIEW_I18N_KEYS.applyToSessionFailed));
+            void showAlert(t(CHAT_VIEW_I18N_KEYS.applyToSessionFailed));
             return;
         }
         doSend(settingsToApply, true);
@@ -1176,7 +1285,7 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
             label: t(CHAT_VIEW_I18N_KEYS.navHistory),
             icon: <History size={20} />,
             active: activeView === 'history',
-            onSelect: () => leaveCurrentView(() => { void openHistoryView(); }),
+            onSelect: () => leaveCurrentView(openHistoryView),
         },
         {
             id: 'material',
@@ -1234,11 +1343,9 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                     onUpdateCharacterDetails={(newDetails) => {
                         // B6: 会話設定メニュー(RolePlaySettings)側へも即時同期し、
                         // 送信・反映時のgetCurrentSettings()に状態パネルの変更を含める。
-                        // updater 関数の中から別コンポーネントの状態を更新すると描画中の更新になり
-                        // React が反映を保証しないため、先に合成してから両方へ別々に渡す。
-                        const merged = { ...currentSessionConfig, characterDetails: newDetails };
-                        setCurrentSessionConfig(merged);
-                        rolePlaySettingsRef.current?.applySettings(merged);
+                        applyStatusChange({ characterDetails: newDetails }, panel => ({
+                            characterDetails: mergeStatusPanelDetails(currentSessionConfig?.characterDetails, newDetails, panel?.characterDetails),
+                        }));
                     }}
                     uiCatalog={uiCatalog}
                     isSessionDirty={!!currentSessionId && isSSRPDirty}
@@ -1254,11 +1361,8 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                         onChange={(newDateTimeSettings) => {
                             // B6: UI2系統のstate統一。currentSessionConfig（単一ソース）を更新しつつ、
                             // 会話設定メニュー側(RolePlaySettings)へも即時同期し、両UIの食い違いを防ぐ。
-                            // updater 関数の中から別コンポーネントの状態を更新すると描画中の更新になり
-                            // React が反映を保証しないため、先に合成してから両方へ別々に渡す。
-                            const merged = { ...currentSessionConfig, dateTimeSettings: newDateTimeSettings };
-                            setCurrentSessionConfig(merged);
-                            rolePlaySettingsRef.current?.applySettings(merged);
+                            const patch = { dateTimeSettings: newDateTimeSettings };
+                            applyStatusChange(patch, () => patch);
                         }}
                         uiCatalog={uiCatalog}
                         isSessionDirty={!!currentSessionId && isSSRPDirty}
@@ -1377,6 +1481,9 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                 onModuleDismiss={dismissModuleUpdate}
             />
 
+            {/* 確認・お知らせ・入力のモーダル（showConfirm / showAlert / showPrompt の表示先） */}
+            <AppDialogHost uiCatalog={uiCatalog} />
+
             {/* 承認済みモジュール更新の進行バナー（非モーダル。操作をブロックしない） */}
             {moduleApplyBanner && (
                 <div
@@ -1471,6 +1578,7 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
             {activeView === 'history' && (
                 <HistoryView
                     sessions={sessions}
+                    sessionsLoaded={sessionsLoaded}
                     currentSessionId={currentSessionId}
                     uiCatalog={uiCatalog}
                     onResume={(session) => { void handleResumeSessionWrapper(session); }}
@@ -1557,6 +1665,14 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                         onOpenStatus={() => setIsStatusDrawerOpen(true)}
                         isQuickSettingsOpen={isQuickSettingsOpen}
                         onToggleQuickSettings={() => setIsQuickSettingsOpen(v => !v)}
+                        summary={currentSessionId && (supportsSummary(selectedModelProvider) || isSummarizing) ? {
+                            running: isSummarizing,
+                            disabled: isSummarizing || isLoading || isRestoringSession || !summaryAvailable,
+                            title: t(isSummarizing
+                                ? CHAT_VIEW_I18N_KEYS.summaryRunning
+                                : summaryAvailable ? CHAT_VIEW_I18N_KEYS.summaryButton : CHAT_VIEW_I18N_KEYS.summaryUnavailable),
+                            onClick: () => void requestSummary(),
+                        } : undefined}
                         onTogglePrepare={isRolePlaySettingsOpen ? handleCloseRolePlaySettings : handleOpenRolePlaySettings}
                         onOpenJobs={() => setIsJobProgressOpen(true)}
                         onSaveTitle={(title) => (currentSessionId ? updateSessionTitle(currentSessionId, title) : Promise.resolve(false))}
@@ -1565,6 +1681,7 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                             status: CHAT_VIEW_I18N_KEYS.headerStatus,
                             prepare: CHAT_VIEW_I18N_KEYS.headerPrepare,
                             quickSettings: CHAT_VIEW_I18N_KEYS.headerQuickSettings,
+                            summary: CHAT_VIEW_I18N_KEYS.summaryButton,
                             jobsRunning: CHAT_VIEW_I18N_KEYS.headerJobsRunning,
                             titleEdit: CHAT_VIEW_I18N_KEYS.titleEdit,
                             save: COMMON_I18N_KEYS.save,
@@ -1611,9 +1728,17 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                             selectedModel={selectedModel}
                             selectedModelProvider={selectedModelProvider}
                             isLoading={isLoading}
+                            isSummarizing={isSummarizing}
+                            isRegenerating={isRegenerating}
+                            summaryMarker={activeSummary ? {
+                                index: activeSummary.index,
+                                label: t(CHAT_VIEW_I18N_KEYS.summaryMarker),
+                                editNote: t(CHAT_VIEW_I18N_KEYS.summaryEditNote),
+                                onOpen: () => setIsSummaryOpen(true),
+                            } : null}
                             backendUrl={BACKEND_URL}
                             sessionId={currentSessionId || undefined}
-                            characterPaths={currentSessionConfig?.characters || []}
+                            characterPaths={currentSessionConfig?.characters || undefined}
                             onActiveBackgroundChange={setChatBackgroundUrl}
                             uiCatalog={uiCatalog}
                             enabledFeatures={enabledFeatures}
@@ -1621,7 +1746,9 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                             imageBackend={imageBackendSelection?.imageBackend ?? null}
                             ttsEnabled={isFeatureEnabled(enabledFeatures, FEATURE_TTS) && ttsModuleActive}
                             ttsEmojiList={ttsEmojiList}
+                            ttsTagList={ttsTagList}
                             getTTSPresetVoiceDesign={getTTSPresetVoiceDesign}
+                            getTTSPresetVoiceDesignV5={getTTSPresetVoiceDesignV5}
                             getAutoImageExcludedCharacters={getAutoImageExcludedCharacters}
                             actionChoices={actionChoices}
                             selectedChoice={selectedChoice}
@@ -1634,7 +1761,7 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                         <MessageInput
                             modelPickerTopBoundaryRef={headerRef}
                             input={input}
-                            isLoading={isLoading}
+                            isLoading={isLoading || isSummarizing}
                             disabled={isRestoringSession || tempImport.running}
                             onSend={handleSendWrapper}
                             onStop={handleStop}
@@ -1666,6 +1793,18 @@ export const Chat: React.FC<ChatProps> = ({ onLogout }) => {
                         />
                     </div>
                 </main>
+
+                {isSummaryOpen && activeSummary && (
+                    <SummaryModal
+                        key={activeSummary.summary.id}
+                        summary={activeSummary.summary}
+                        busy={isLoading || isSummarizing}
+                        onClose={() => setIsSummaryOpen(false)}
+                        onSave={(content) => changeSummary(sessionId => updateSummary(BACKEND_URL, sessionId, activeSummary.summary.id, content))}
+                        onUndo={() => void undoSummary(activeSummary.summary.id)}
+                        t={t}
+                    />
+                )}
 
                 {/* SSRP設定サイドバー */}
                 <RolePlaySettings

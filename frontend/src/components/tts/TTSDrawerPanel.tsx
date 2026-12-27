@@ -15,6 +15,7 @@
 import React, { useEffect, useState } from 'react';
 import { AudioLines, BookA, ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
 import { fetchTTSVoices, getTTSConfig, saveTTSConfig } from '../../api/tts';
+import { narratorVoiceIdOf, narratorVoicePatch, requestProviderOf, subscribeTTSProviderChanged, voiceLabel } from './ttsProvider';
 import type { TTSConfig, TTSReadTarget, TTSResponseFormat, TTSVoice } from '../../api/tts';
 import { ToggleSwitch } from '../common/ToggleSwitch';
 import { Button } from '../ui/Button';
@@ -52,17 +53,28 @@ export const TTSDrawerPanel: React.FC<Props> = ({ backendUrl, uiCatalog = null, 
                 if (!cancelled) setLoading(false);
             }
         })();
-        (async () => {
-            try {
-                const list = await fetchTTSVoices(backendUrl);
-                if (!cancelled) setVoices(list);
-            } catch {
-                // 未接続時はナレーターVoiceの選択肢が現在値のみになる（保存値は保持）。
-                if (!cancelled) setVoices([]);
-            }
-        })();
         return () => { cancelled = true; };
     }, [isOpen, active, backendUrl]);
+
+    // 別の画面で種類が切り替わったら、種類の値だけを差し替える。
+    useEffect(() => subscribeTTSProviderChanged(provider => {
+        setConfig(prev => (prev ? { ...prev, provider } : prev));
+    }), []);
+
+    // 声の一覧は、選んでいる種類が分かってから取る。種類が替わったら空にして取り直し、
+    // 前の種類の応答が後から届いても使わない。
+    const configLoaded = config !== null;
+    const requestProvider = requestProviderOf(config);
+    useEffect(() => {
+        if (!isOpen || !active || !configLoaded) return;
+        let cancelled = false;
+        setVoices([]);
+        fetchTTSVoices(backendUrl, requestProvider)
+            .then(list => { if (!cancelled) setVoices(list); })
+            // 未接続時はナレーターVoiceの選択肢が現在値のみになる（保存値は保持）。
+            .catch(() => {});
+        return () => { cancelled = true; };
+    }, [isOpen, active, backendUrl, configLoaded, requestProvider]);
 
     // read-modify-merge の即時保存（設定画面の読み上げの persistConfigPatch と同じ規約。
     // apiKey は空送信＝既存維持で、他項目も読み込んだ最新値へパッチを当てて送る）。
@@ -79,10 +91,15 @@ export const TTSDrawerPanel: React.FC<Props> = ({ backendUrl, uiCatalog = null, 
     };
 
     // 保存済みナレーターVoiceが一覧に無い場合（未接続等）も選択肢として残す。
+    const narratorVoiceId = config ? narratorVoiceIdOf(config) : '';
     const narratorVoiceIds = voices.map(v => v.id);
-    if (config?.narratorVoiceId && !narratorVoiceIds.includes(config.narratorVoiceId)) {
-        narratorVoiceIds.unshift(config.narratorVoiceId);
+    if (narratorVoiceId && !narratorVoiceIds.includes(narratorVoiceId)) {
+        narratorVoiceIds.unshift(narratorVoiceId);
     }
+    const narratorOptionLabel = (id: string) => {
+        const voice = voices.find(v => v.id === id);
+        return voice ? voiceLabel(voice) : t('tts.narrator.voiceNotInList', '{{name}}（Voice一覧に無い）').split('{{name}}').join(id);
+    };
 
     return (
         <div className="border border-line-strong rounded-lg overflow-hidden bg-surface">
@@ -235,14 +252,14 @@ export const TTSDrawerPanel: React.FC<Props> = ({ backendUrl, uiCatalog = null, 
                                         {t('tts.narrator.voice', 'ナレーター用Voice')}
                                     </label>
                                     <select
-                                        value={config.narratorVoiceId}
-                                        onChange={e => void persistPatch({ narratorVoiceId: e.target.value })}
+                                        value={narratorVoiceId}
+                                        onChange={e => void persistPatch(narratorVoicePatch(config, e.target.value))}
                                         className="min-w-0 flex-1 bg-surface border border-line-strong text-fg text-xs rounded px-2 py-1.5 outline-none focus:border-accent"
                                     >
                                         <option value="">{t('tts.charAssign.voiceNone', '（未設定）')}</option>
                                         {narratorVoiceIds.map(id => (
                                             <option key={id} value={id}>
-                                                {voices.some(v => v.id === id) ? id : t('tts.narrator.voiceNotInList', '{{name}}（Voice一覧に無い）').split('{{name}}').join(id)}
+                                                {narratorOptionLabel(id)}
                                             </option>
                                         ))}
                                     </select>
@@ -251,7 +268,7 @@ export const TTSDrawerPanel: React.FC<Props> = ({ backendUrl, uiCatalog = null, 
                             <ToggleSwitch
                                 checked={config.emojiStyleEnabled}
                                 onChange={value => void persistPatch({ emojiStyleEnabled: value })}
-                                label={t('tts.emojiStyle.enabled', 'Irodori-TTS用文体指示')}
+                                label={t('tts.emojiStyle.enabled', '読み上げ用の文体指示')}
                                 labelPosition="right"
                                 accent="orange"
                             />

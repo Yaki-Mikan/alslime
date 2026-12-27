@@ -13,8 +13,11 @@ export const normalizeAntigravityStreamGuardLimit = (value: unknown): number => 
     return Math.floor(parsed);
 };
 
-/** Antigravity の Thinking レベル。Claude の effort と同じくモデルとは別に指定する。 */
-export const ANTIGRAVITY_THINKING_VALUES = ['low', 'medium', 'high'] as const;
+/**
+ * Antigravity の Thinking レベル。Claude の effort と同じくモデルとは別に指定する。
+ * モデルごとに選べる段階はサーバのモデル一覧（thinkingLevels）が決める（xhigh は一部のモデルだけ）。
+ */
+export const ANTIGRAVITY_THINKING_VALUES = ['low', 'medium', 'high', 'xhigh'] as const;
 
 export type AntigravityThinking = typeof ANTIGRAVITY_THINKING_VALUES[number];
 
@@ -37,3 +40,12 @@ export const normalizeAntigravityThinking = (
 export const antigravityThinkingLevelsOf = (
     model: { thinkingLevels?: string[] } | undefined,
 ): AntigravityThinking[] => (model?.thinkingLevels ?? []).filter(isAntigravityThinking);
+
+/** 設定を渡すときの読み込みツールの方式。先頭が既定（サーバー側の既定と同じ）。 */
+export const ANTIGRAVITY_READ_METHODS = ['read_file', 'view_file', 'alslime_tool'] as const;
+
+export type AntigravityReadMethod = typeof ANTIGRAVITY_READ_METHODS[number];
+
+/** 未設定・未知の値は既定に落とす。 */
+export const normalizeAntigravityReadMethod = (value: unknown): AntigravityReadMethod =>
+    ANTIGRAVITY_READ_METHODS.find(method => method === value) ?? ANTIGRAVITY_READ_METHODS[0];

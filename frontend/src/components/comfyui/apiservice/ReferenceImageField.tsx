@@ -1,18 +1,21 @@
 /**
  * ReferenceImageField.tsx - 参照画像（人物の見た目を指示する画像）の受け口とサムネイル一覧
  *
- * ファイル選択・ドラッグ＆ドロップで登録し、登録後はサムネイルと種別・強さ・忠実度を並べる。
- * 登録・削除は即時（親が API を呼ぶ）。種別・強さ・忠実度の変更は親の保存に乗る。
+ * ファイル選択・ドラッグ＆ドロップで登録し、登録後はサムネイルと種別・強さ・忠実度・同じ衣装を優先を並べる。
+ * 登録・削除は即時（親が API を呼ぶ）。調整値の変更は親の保存に乗る。
  */
 
 import React, { useEffect, useRef, useState } from 'react';
 import { ImagePlus, Trash2, Loader2, AlertCircle } from 'lucide-react';
-import type { ReferenceImage, ReferenceImageKind } from '../../../api/comfyui';
+import type { ReferenceImage, ReferenceImageAdjustment, ReferenceImageKind } from '../../../api/comfyui';
 import { resolveAuthedUrl } from '../../../api/comfyui';
 import type { I18NCatalog } from '../../../api/i18n';
 import { createComfyUIText, formatComfyText } from '../i18n';
+import { showConfirm } from '../../AppDialogHost';
 
 const MAX_REFERENCE_IMAGES = 4;
+/** 強さの上限（V5 の上限。V4.5 で生成するときは 1.0 を超えた分が 1.0 として送られる） */
+const MAX_REFERENCE_STRENGTH = 5;
 
 interface ReferenceImageFieldProps {
     uiCatalog?: I18NCatalog | null;
@@ -21,13 +24,17 @@ interface ReferenceImageFieldProps {
     imageUrl: (ref: ReferenceImage) => string;
     onAdd: (file: File) => Promise<void>;
     onRemove: (id: string) => Promise<void>;
-    onUpdate: (id: string, patch: Partial<Pick<ReferenceImage, 'kind' | 'strength' | 'fidelity'>>) => void;
-    /** 無効表示（モデルが対応しないとき）。note を添える */
-    disabled?: boolean;
+    onUpdate: (id: string, patch: ReferenceImageAdjustment) => void;
+    /** 欄の上に出す注記（使用モデルが参照画像に対応しないときなど）。登録・編集はそのままできる */
     note?: string;
+    /** 使用モデルが衣装の参照画像を受け付けないときの注記。衣装の参照画像があるときだけ出す */
+    costumeNote?: string;
 }
 
-const KIND_OPTIONS: ReferenceImageKind[] = ['character', 'style', 'character&style'];
+const KIND_OPTIONS: ReferenceImageKind[] = ['character', 'style', 'character&style', 'costume'];
+
+/** 「同じ衣装を優先」が効く種別 */
+const isOutfitKind = (kind: ReferenceImageKind) => kind === 'character' || kind === 'character&style';
 
 export const ReferenceImageField: React.FC<ReferenceImageFieldProps> = ({
     uiCatalog = null,
@@ -36,8 +43,8 @@ export const ReferenceImageField: React.FC<ReferenceImageFieldProps> = ({
     onAdd,
     onRemove,
     onUpdate,
-    disabled = false,
     note,
+    costumeNote,
 }) => {
     const { REFERENCE_IMAGE } = createComfyUIText(uiCatalog);
     const [isDragOver, setIsDragOver] = useState(false);
@@ -67,10 +74,11 @@ export const ReferenceImageField: React.FC<ReferenceImageFieldProps> = ({
     const kindLabel = (kind: ReferenceImageKind) =>
         kind === 'style' ? REFERENCE_IMAGE.LABELS.KIND_STYLE
             : kind === 'character&style' ? REFERENCE_IMAGE.LABELS.KIND_BOTH
-                : REFERENCE_IMAGE.LABELS.KIND_CHARACTER;
+                : kind === 'costume' ? REFERENCE_IMAGE.LABELS.KIND_COSTUME
+                    : REFERENCE_IMAGE.LABELS.KIND_CHARACTER;
 
     const handleFile = async (file: File | undefined) => {
-        if (!file || disabled) return;
+        if (!file) return;
         if (!/^image\/(png|jpeg|webp)$/.test(file.type)) {
             setError(REFERENCE_IMAGE.MESSAGES.IMAGE_ONLY);
             return;
@@ -88,7 +96,7 @@ export const ReferenceImageField: React.FC<ReferenceImageFieldProps> = ({
     };
 
     const handleRemove = async (id: string) => {
-        if (!confirm(REFERENCE_IMAGE.MESSAGES.DELETE_CONFIRM)) return;
+        if (!(await showConfirm(REFERENCE_IMAGE.MESSAGES.DELETE_CONFIRM, REFERENCE_IMAGE.MESSAGES.DELETE_TITLE))) return;
         setBusy(true);
         try {
             await onRemove(id);
@@ -99,11 +107,12 @@ export const ReferenceImageField: React.FC<ReferenceImageFieldProps> = ({
         }
     };
 
-    const canAdd = !disabled && !busy && images.length < MAX_REFERENCE_IMAGES;
+    const canAdd = !busy && images.length < MAX_REFERENCE_IMAGES;
 
     return (
-        <div className={`space-y-2 ${disabled ? 'opacity-60' : ''}`}>
+        <div className="space-y-2">
             {note && <p className="text-xs text-warn">{note}</p>}
+            {costumeNote && images.some((ref) => ref.kind === 'costume') && <p className="text-xs text-warn">{costumeNote}</p>}
             <div
                 onDragOver={(e) => { e.preventDefault(); if (canAdd) setIsDragOver(true); }}
                 onDragLeave={() => setIsDragOver(false)}
@@ -144,7 +153,6 @@ export const ReferenceImageField: React.FC<ReferenceImageFieldProps> = ({
                                     <span className="text-xs text-fg-muted">{REFERENCE_IMAGE.LABELS.KIND}</span>
                                     <select
                                         value={ref.kind}
-                                        disabled={disabled}
                                         onChange={(e) => onUpdate(ref.id, { kind: e.target.value as ReferenceImageKind })}
                                         className="w-full bg-surface border border-line-strong rounded px-2 py-1 text-xs text-fg outline-none focus:border-accent disabled:opacity-50"
                                     >
@@ -153,13 +161,23 @@ export const ReferenceImageField: React.FC<ReferenceImageFieldProps> = ({
                                         ))}
                                     </select>
                                 </label>
-                                <label className="space-y-0.5 col-span-3 sm:col-span-1">
+                                <label className="space-y-0.5 col-span-3 sm:col-span-1" title={REFERENCE_IMAGE.MESSAGES.STRENGTH_HELP}>
                                     <span className="text-xs text-fg-muted">{REFERENCE_IMAGE.LABELS.STRENGTH}: {ref.strength.toFixed(2)}</span>
-                                    <input type="range" min={0} max={1} step={0.05} value={ref.strength} disabled={disabled} onChange={(e) => onUpdate(ref.id, { strength: Number(e.target.value) })} className="w-full accent-accent" />
+                                    <input type="range" min={0} max={MAX_REFERENCE_STRENGTH} step={0.05} value={ref.strength} onChange={(e) => onUpdate(ref.id, { strength: Number(e.target.value) })} className="w-full accent-accent" />
                                 </label>
-                                <label className="space-y-0.5 col-span-3 sm:col-span-1">
+                                <label className="space-y-0.5 col-span-3 sm:col-span-1" title={REFERENCE_IMAGE.MESSAGES.FIDELITY_HELP}>
                                     <span className="text-xs text-fg-muted">{REFERENCE_IMAGE.LABELS.FIDELITY}: {ref.fidelity.toFixed(2)}</span>
-                                    <input type="range" min={0} max={1} step={0.05} value={ref.fidelity} disabled={disabled} onChange={(e) => onUpdate(ref.id, { fidelity: Number(e.target.value) })} className="w-full accent-accent" />
+                                    <input type="range" min={0} max={1} step={0.05} value={ref.fidelity} disabled={ref.kind === 'costume'} onChange={(e) => onUpdate(ref.id, { fidelity: Number(e.target.value) })} className="w-full accent-accent disabled:opacity-40" />
+                                </label>
+                                <label className="col-span-3 flex items-center gap-1.5 text-xs text-fg-muted" title={REFERENCE_IMAGE.MESSAGES.SAME_OUTFIT_HELP}>
+                                    <input
+                                        type="checkbox"
+                                        checked={!ref.anyOutfit}
+                                        disabled={!isOutfitKind(ref.kind)}
+                                        onChange={(e) => onUpdate(ref.id, { anyOutfit: !e.target.checked })}
+                                        className="accent-accent disabled:opacity-40"
+                                    />
+                                    {REFERENCE_IMAGE.LABELS.SAME_OUTFIT}
                                 </label>
                             </div>
                             <button

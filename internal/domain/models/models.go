@@ -72,21 +72,28 @@ const (
 	AntigravityThinkingLow    = "low"
 	AntigravityThinkingMedium = "medium"
 	AntigravityThinkingHigh   = "high"
+	// AntigravityThinkingXHigh は High より深い段階。対応モデルは内蔵一覧の ThinkingLevels で定義する。
+	AntigravityThinkingXHigh = "xhigh"
 )
 
 var (
-	antigravityThinkingLevelsLowMediumHigh = []string{AntigravityThinkingLow, AntigravityThinkingMedium, AntigravityThinkingHigh}
+	antigravityThinkingLevelsLowMediumHigh      = []string{AntigravityThinkingLow, AntigravityThinkingMedium, AntigravityThinkingHigh}
+	antigravityThinkingLevelsLowMediumHighXHigh = []string{AntigravityThinkingLow, AntigravityThinkingMedium, AntigravityThinkingHigh, AntigravityThinkingXHigh}
 	// antigravityThinkingSuffix は名前の形（"Gemini 3.8 Flash (High)"）に付ける Thinking 表記。
+	// "(XHigh)" と "(High)" は括弧を含めて照合するため、片方がもう片方の末尾に一致することはない。
 	antigravityThinkingSuffix = map[string]string{
 		AntigravityThinkingLow:    "(Low)",
 		AntigravityThinkingMedium: "(Medium)",
 		AntigravityThinkingHigh:   "(High)",
+		AntigravityThinkingXHigh:  "(XHigh)",
 	}
 	// antigravityThinkingSlugSuffix はスラッグの形（"gemini-3.8-flash-high"）に付く Thinking 表記。
+	// "-xhigh" と "-high" はハイフンを含めて照合するため、片方がもう片方の末尾に一致することはない。
 	antigravityThinkingSlugSuffix = map[string]string{
 		AntigravityThinkingLow:    "-low",
 		AntigravityThinkingMedium: "-medium",
 		AntigravityThinkingHigh:   "-high",
+		AntigravityThinkingXHigh:  "-xhigh",
 	}
 )
 
@@ -110,7 +117,9 @@ var available = []Model{
 	{ID: "flash-thinking-high", Name: "3.5 Flash (Thinking: High)", Description: "3.5 Flash Think High"},
 	{ID: "flash-thinking-medium", Name: "3.5 Flash (Thinking: Medium)", Description: "3.5 Flash Think Medium"},
 	{ID: "flash-thinking-low", Name: "3.5 Flash (Thinking: Low)", Description: "3.5 Flash Think Low"},
+	{ID: "claude-opus-5-6", Name: "Claude Opus 5.6", Description: "Claude Opus 5.6"},
 	{ID: "claude-opus-5-5", Name: "Claude Opus 5.5", Description: "Claude Opus 5.5"},
+	{ID: "claude-fable-5-2", Name: "Claude Fable 5.2", Description: "Claude Fable 5.2"},
 	{ID: "claude-fable-5-1", Name: "Claude Fable 5.1", Description: "Claude Fable 5.1"},
 	{ID: "claude-fable-5", Name: "Claude Fable 5", Description: "Claude Fable 5"},
 	{ID: "claude-opus-5", Name: "Claude Opus 5", Description: "Claude Opus 5"},
@@ -118,14 +127,16 @@ var available = []Model{
 	{ID: "claude-opus-4-7", Name: "Claude Opus 4.7", Description: "Claude Opus 4.7"},
 	{ID: "claude-opus-4-6", Name: "Claude Opus 4.6", Description: "Claude Opus 4.6"},
 	{ID: "claude-opus-4-5-20251101", Name: "Claude Opus 4.5", Description: "Claude Opus 4.5"},
+	{ID: "claude-sonnet-5-6", Name: "Claude Sonnet 5.6", Description: "Claude Sonnet 5.6"},
 	{ID: "claude-sonnet-5-5", Name: "Claude Sonnet 5.5", Description: "Claude Sonnet 5.5"},
 	{ID: "claude-sonnet-5", Name: "Claude Sonnet 5", Description: "Claude Sonnet 5"},
 	{ID: "claude-sonnet-4-6", Name: "Claude Sonnet 4.6", Description: "Claude Sonnet 4.6"},
-	{ID: "claude-sonnet-4-5-20250929", Name: "Claude Sonnet 4.5", Description: "Claude Sonnet 4.5"},
 	{ID: "claude-haiku-4-5-20251001", Name: "Claude Haiku 4.5", Description: "Claude Haiku 4.5"},
 	{ID: "antigravity", Name: "Antigravity CLI default", Description: "Antigravity CLI"},
-	{ID: "antigravity:Gemini 4 Argon", Name: "Antigravity Gemini 4 Argon", Description: "Antigravity 4 Argon", ThinkingLevels: antigravityThinkingLevelsLowMediumHigh},
-	{ID: "antigravity:Gemini 3.8 Flash", Name: "Antigravity Gemini 3.8 Flash", Description: "Antigravity 3.8 Flash", ThinkingLevels: antigravityThinkingLevelsLowMediumHigh},
+	{ID: "antigravity:Gemini 4 Neon", Name: "Antigravity Gemini 4 Neon", Description: "Antigravity 4 Neon", ThinkingLevels: antigravityThinkingLevelsLowMediumHighXHigh},
+	{ID: "antigravity:Gemini Helium", Name: "Antigravity Gemini Helium", Description: "Antigravity Helium", ThinkingLevels: antigravityThinkingLevelsLowMediumHighXHigh},
+	{ID: "antigravity:Gemini 4 Hydrogen", Name: "Antigravity Gemini 4 Hydrogen", Description: "Antigravity 4 Hydrogen", ThinkingLevels: antigravityThinkingLevelsLowMediumHighXHigh},
+	{ID: "antigravity:Gemini 4 Carbon", Name: "Antigravity Gemini 4 Carbon", Description: "Antigravity 4 Carbon", ThinkingLevels: antigravityThinkingLevelsLowMediumHigh},
 }
 
 const antigravityPrefix = "antigravity"

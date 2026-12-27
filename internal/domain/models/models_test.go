@@ -152,18 +152,20 @@ func TestBuiltInReturnsCopy(t *testing.T) {
 
 func TestBuiltInContainsCurrentClaudeModels(t *testing.T) {
 	want := map[string]bool{
-		"claude-opus-5-5":            false,
-		"claude-fable-5":             false,
-		"claude-opus-5":              false,
-		"claude-opus-4-8":            false,
-		"claude-opus-4-7":            false,
-		"claude-opus-4-6":            false,
-		"claude-opus-4-5-20251101":   false,
-		"claude-sonnet-5-5":          false,
-		"claude-sonnet-5":            false,
-		"claude-sonnet-4-6":          false,
-		"claude-sonnet-4-5-20250929": false,
-		"claude-haiku-4-5-20251001":  false,
+		"claude-opus-5-6":           false,
+		"claude-opus-5-5":           false,
+		"claude-fable-5-2":          false,
+		"claude-fable-5":            false,
+		"claude-opus-5":             false,
+		"claude-opus-4-8":           false,
+		"claude-opus-4-7":           false,
+		"claude-opus-4-6":           false,
+		"claude-opus-4-5-20251101":  false,
+		"claude-sonnet-5-6":         false,
+		"claude-sonnet-5-5":         false,
+		"claude-sonnet-5":           false,
+		"claude-sonnet-4-6":         false,
+		"claude-haiku-4-5-20251001": false,
 	}
 
 	for _, model := range BuiltIn() {
@@ -180,14 +182,22 @@ func TestBuiltInContainsCurrentClaudeModels(t *testing.T) {
 
 func TestBuiltInAntigravityModels(t *testing.T) {
 	ids := BuiltInIDs()
-	for _, id := range []string{"antigravity:Gemini 3.7 Flash", "antigravity:Gemini 3.6 Flash", "antigravity:Gemini 3.1 Pro"} {
+	for _, id := range []string{"antigravity:Gemini 4 Argon", "antigravity:Gemini 3.8 Flash", "antigravity:Gemini 3.7 Flash", "antigravity:Gemini 3.6 Flash", "antigravity:Gemini 3.1 Pro"} {
 		if ids[id] {
 			t.Errorf("提供が終わった %q が内蔵一覧に残っている", id)
 		}
 	}
 	want := []string{AntigravityThinkingLow, AntigravityThinkingMedium, AntigravityThinkingHigh}
-	if got := AntigravityThinkingLevelsFor("antigravity:Gemini 4 Argon"); !reflect.DeepEqual(got, want) {
-		t.Errorf("Gemini 4 Argon の Thinking レベル = %v, want %v", got, want)
+	if got := AntigravityThinkingLevelsFor("antigravity:Gemini 4 Carbon"); !reflect.DeepEqual(got, want) {
+		t.Errorf("Gemini 4 Carbon の Thinking レベル = %v, want %v", got, want)
+	}
+	wantHydrogen := []string{AntigravityThinkingLow, AntigravityThinkingMedium, AntigravityThinkingHigh, AntigravityThinkingXHigh}
+	if got := AntigravityThinkingLevelsFor("antigravity:Gemini 4 Hydrogen"); !reflect.DeepEqual(got, wantHydrogen) {
+		t.Errorf("Gemini 4 Hydrogen の Thinking レベル = %v, want %v", got, wantHydrogen)
+	}
+	// XHigh を選べないモデルでは Low へ落とす。
+	if got := NormalizeAntigravityThinking("antigravity:Gemini 4 Carbon", "xhigh"); got != AntigravityThinkingLow {
+		t.Errorf("Gemini 4 Carbon で xhigh を正規化 = %q, want %q", got, AntigravityThinkingLow)
 	}
 }
 
@@ -219,6 +229,16 @@ func TestAntigravityCLIArgs(t *testing.T) {
 		{"gemini-4-argon", "medium", false, []string{"--model", "Gemini 4 Argon (Medium)"}},
 		{"gemini-4-argon-high", "low", false, []string{"--model", "Gemini 4 Argon (High)"}},
 		{"antigravity:Gemini 3.5 Flash (High)", "low", false, []string{"--model", "Gemini 3.5 Flash (High)"}},
+		// XHigh（Gemini 4 Hydrogen だけが選べる）
+		{"antigravity:Gemini 4 Hydrogen", "xhigh", true, []string{"--model", "gemini-4-hydrogen", "--effort", "xhigh"}},
+		{"antigravity:Gemini 4 Hydrogen", "XHigh", false, []string{"--model", "Gemini 4 Hydrogen (XHigh)"}},
+		{"antigravity:Gemini 4 Carbon", "xhigh", true, []string{"--model", "gemini-4-carbon", "--effort", "low"}},
+		{"antigravity:Gemini 4 Carbon", "high", true, []string{"--model", "gemini-4-carbon", "--effort", "high"}},
+		// レベル込みの旧形式 ID：(XHigh)・-xhigh を (High)・-high と取り違えない
+		{"antigravity:Gemini 4 Hydrogen (XHigh)", "low", true, []string{"--model", "gemini-4-hydrogen", "--effort", "xhigh"}},
+		{"antigravity:Gemini 4 Hydrogen (High)", "low", true, []string{"--model", "gemini-4-hydrogen", "--effort", "high"}},
+		{"antigravity:gemini-4-hydrogen-xhigh", "low", true, []string{"--model", "gemini-4-hydrogen", "--effort", "xhigh"}},
+		{"antigravity:gemini-4-hydrogen-high", "low", true, []string{"--model", "gemini-4-hydrogen", "--effort", "high"}},
 	}
 	for _, c := range cases {
 		if got := AntigravityCLIArgs(c.model, c.thinking, c.effortFlag); !reflect.DeepEqual(got, c.want) {

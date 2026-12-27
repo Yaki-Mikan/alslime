@@ -44,6 +44,8 @@ interface DialogEditPanelProps {
     onContentReplaced: (content: string) => void;
     /** 画面の下に短く知らせる */
     onToast: (message: string) => void;
+    /** 送ってから結果が本文に入るまで true。その間、呼び出し側は本文を編集・保存させない */
+    onBusyChange: (busy: boolean) => void;
 }
 
 const fill = (template: string, values: Record<string, string | number>) =>
@@ -88,6 +90,7 @@ export const DialogEditPanel: React.FC<DialogEditPanelProps> = ({
     onBodySaved,
     onContentReplaced,
     onToast,
+    onBusyChange,
 }) => {
     const t = (key: string) => resolveMessage(uiCatalog, key, MATERIAL_TEXT_FALLBACK_JA[key] || key);
     const tk = (key: string, fallback: string) => resolveMessage(uiCatalog, key, fallback);
@@ -105,6 +108,21 @@ export const DialogEditPanel: React.FC<DialogEditPanelProps> = ({
     const beforeSendRef = useRef('');
     const endRef = useRef<HTMLDivElement | null>(null);
     const running = state.running;
+    const [busy, setBusy] = useState(false);
+    const onBusyChangeRef = useRef(onBusyChange);
+    onBusyChangeRef.current = onBusyChange;
+    // 別のファイルへ移ると部品ごと作り直される。待っている間に移ったら、遅れて届いた結果を移った先の本文へ入れない
+    const aliveRef = useRef(true);
+    useEffect(() => {
+        aliveRef.current = true;
+        return () => {
+            aliveRef.current = false;
+            onBusyChangeRef.current(false);
+        };
+    }, []);
+    useEffect(() => {
+        onBusyChangeRef.current(busy);
+    }, [busy]);
 
     const start = async (reset: boolean) => {
         setLoading(true);
@@ -145,36 +163,45 @@ export const DialogEditPanel: React.FC<DialogEditPanelProps> = ({
         }
     };
 
+    // 書き換わった本文を読み直している間（終わるまで編集を止めたままにする）
+    const applyingRef = useRef(false);
     const handleComplete = async (result: ConfigGenResultFile) => {
         if (result.kind !== 'setting') return;
+        applyingRef.current = true;
         invalidateSSRPOptionsCache();
         try {
             const after = await getConfigFile(backendUrl, categoryId, dirName, fileName);
+            if (!aliveRef.current) return;
             onContentReplaced(after);
             if (after !== beforeSendRef.current) setChange({ before: beforeSendRef.current, after });
         } catch {
-            onToast(t(MATERIAL_I18N_KEYS.dialogFailed));
+            if (aliveRef.current) onToast(t(MATERIAL_I18N_KEYS.dialogFailed));
+        } finally {
+            applyingRef.current = false;
+            setBusy(false);
         }
         if (result.sessionId) await refresh(result.sessionId);
     };
 
     const handleFinished = (status: string) => {
-        if (status === 'completed') return;
+        if (!applyingRef.current) setBusy(false);
+        if (status === 'completed' || !aliveRef.current) return;
         if (session) void refresh(session.sessionId);
         onToast(t(MATERIAL_I18N_KEYS.dialogFailed));
     };
 
     const send = async () => {
         const message = input.trim();
-        if (!message || !session || running || conflict) return;
+        if (!message || !session || running || busy || conflict) return;
         const editorContent = content;
-        const hash = await contentHash(editorContent);
+        setBusy(true);
         beforeSendRef.current = editorContent;
         setChange(null);
         // 楽観的に発言を足す（サーバー側にも記録される。応答のあとに読み直す）
         setSession(prev => prev ? { ...prev, messages: [...prev.messages, { role: 'user', content: message, timestamp: new Date().toISOString() }] } : prev);
         setInput('');
         try {
+            const hash = await contentHash(editorContent);
             const { jobId } = await sendConfigGenDialog(backendUrl, {
                 sessionId: session.sessionId,
                 message,
@@ -183,12 +210,15 @@ export const DialogEditPanel: React.FC<DialogEditPanelProps> = ({
                 ...ai.requestFields(),
                 locale,
             });
+            if (!aliveRef.current) return;
             // 送る時点でサーバーが本文を保存している
             onBodySaved(editorContent);
             // 送ったときの AI を次の既定として残す（「AI で作る」と同じ）
             void ai.persist();
             attachJob(jobId, ai.timeoutMinutes, handleComplete, handleFinished);
         } catch (error: unknown) {
+            setBusy(false);
+            if (!aliveRef.current) return;
             const response = (error as { response?: { status?: number; data?: { messageKey?: string } } })?.response;
             if (response?.status === 409) {
                 setConflict(true);
@@ -205,6 +235,7 @@ export const DialogEditPanel: React.FC<DialogEditPanelProps> = ({
         try {
             await saveConfigFile(backendUrl, categoryId, dirName, fileName, change.before);
             invalidateSSRPOptionsCache();
+            if (!aliveRef.current) return;
             onContentReplaced(change.before);
             setChange(null);
             onToast(t(MATERIAL_I18N_KEYS.dialogUndone));
@@ -215,7 +246,9 @@ export const DialogEditPanel: React.FC<DialogEditPanelProps> = ({
 
     const reloadBody = async () => {
         try {
-            onContentReplaced(await getConfigFile(backendUrl, categoryId, dirName, fileName));
+            const body = await getConfigFile(backendUrl, categoryId, dirName, fileName);
+            if (!aliveRef.current) return;
+            onContentReplaced(body);
             setConflict(false);
         } catch {
             onToast(t(MATERIAL_I18N_KEYS.dialogFailed));
@@ -229,7 +262,7 @@ export const DialogEditPanel: React.FC<DialogEditPanelProps> = ({
         <div className="flex flex-col h-full min-h-0">
             <div className="flex items-center justify-between gap-2 mb-3">
                 <span className="text-xs text-fg-muted">{fill(t(MATERIAL_I18N_KEYS.dialogCount), { count: session?.messages.length ?? 0 })}</span>
-                <Button size="sm" variant="ghost" disabled={!session || running} onClick={() => setResetAsk(true)}>
+                <Button size="sm" variant="ghost" disabled={!session || running || busy} onClick={() => setResetAsk(true)}>
                     <Plus size={13} />
                     {t(MATERIAL_I18N_KEYS.dialogNew)}
                 </Button>
@@ -298,10 +331,10 @@ export const DialogEditPanel: React.FC<DialogEditPanelProps> = ({
                     onChange={(e) => setInput(e.target.value)}
                     placeholder={t(MATERIAL_I18N_KEYS.dialogPlaceholder)}
                     className="min-h-[64px] text-[13px]"
-                    disabled={!session || running}
+                    disabled={!session || running || busy}
                 />
                 {/* 押したときに入力欄から外さない（外れるとキーボードが閉じて配置が動き、指で押した1回目が押下にならない） */}
-                <Button variant="primary" className="shrink-0" disabled={!session || running || conflict || !input.trim()} onPointerDown={keepFocusOnPointerDown} onClick={() => void send()}>
+                <Button variant="primary" className="shrink-0" disabled={!session || running || busy || conflict || !input.trim()} onPointerDown={keepFocusOnPointerDown} onClick={() => void send()}>
                     <Send size={14} />
                     {isDirty ? t(MATERIAL_I18N_KEYS.dialogSaveAndSend) : t(MATERIAL_I18N_KEYS.dialogSend)}
                 </Button>

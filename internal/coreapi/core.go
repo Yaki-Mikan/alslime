@@ -62,6 +62,9 @@ type CoreDeps struct {
 	ResolveGeminiExe      func() (string, error)
 	ResolveClaudeExe      func() (string, error)
 	ResolveAntigravityExe func() (string, error)
+	// AntigravityReadMethod は Antigravity へ設定を渡すときの読み込みツールの方式を返す
+	//（nil 可 = 既定）。実装は公開側（グローバル設定）。
+	AntigravityReadMethod func() string
 	// ResolveMuseExe は Muse Code 本体の実行パス解決（設定のフォルダー優先→既定フォルダー）。
 	ResolveMuseExe func() (string, error)
 	// RecordMuseUsage は Muse Code の送信結果に含まれる利用状況の保存口（nil 可 = 保存しない）。

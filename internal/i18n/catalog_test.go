@@ -75,6 +75,21 @@ func TestServiceInvalidLang(t *testing.T) {
 	}
 }
 
+// promptEmotionAttrKeys は TURN の追加属性の文言のキー（chatflow の turnAttributeTexts が読む）。
+var promptEmotionAttrKeys = []string{
+	"prompt.emotion.attr.positions.format",
+	"prompt.emotion.attr.positions.rule",
+	"prompt.emotion.attr.composition.format",
+	"prompt.emotion.attr.composition.rule",
+	"prompt.emotion.attr.situation.format",
+	"prompt.emotion.attr.situation.rule",
+	"prompt.emotion.attr.place.format",
+	"prompt.emotion.attr.place.rule",
+	"prompt.emotion.attr.outfits.format",
+	"prompt.emotion.attr.outfits.rule",
+	"prompt.emotion.attr.common.rule",
+}
+
 func TestServiceLoadPrompt_fallback補完を行わない(t *testing.T) {
 	svc := New(paths.NewResolver(t.TempDir()), config.I18NDir)
 
@@ -87,6 +102,12 @@ func TestServiceLoadPrompt_fallback補完を行わない(t *testing.T) {
 	}
 	if v, ok := catalog.Messages["prompt.emotion.instruction"]; ok {
 		t.Fatalf("ja のプロンプト辞書へ en のキーが補完されてはいけない: %q", v)
+	}
+	// TURN の追加属性の文言も同じく、ja ではコード内日本語既定を使う。
+	for _, key := range promptEmotionAttrKeys {
+		if v, ok := catalog.Messages[key]; ok {
+			t.Fatalf("ja のプロンプト辞書へ en の %s が補完されてはいけない: %q", key, v)
+		}
 	}
 	// 内蔵 ja 自身のキーは取得できる。
 	if catalog.Messages["prompt.fileType.world"] != "世界観設定" {
@@ -103,6 +124,16 @@ func TestServiceLoadPrompt_fallback補完を行わない(t *testing.T) {
 	}
 	if v := enCatalog.Messages["prompt.emotion.instruction"]; !strings.Contains(v, `CharacterName: "Dialogue"`) {
 		t.Fatalf("en の出力契約が取得できるべき: %q", v)
+	}
+	// TURN の追加属性（位置・構図・服装）の差し込み口と文言。
+	enInstruction := enCatalog.Messages["prompt.emotion.instruction"]
+	if !strings.Contains(enInstruction, `activity"{{turnAttributes}}]`) || !strings.HasSuffix(enInstruction, "{{turnAttributeRules}}") {
+		t.Fatalf("en の出力契約に追加属性の差し込み口が必要: %q", enInstruction)
+	}
+	for _, key := range promptEmotionAttrKeys {
+		if enCatalog.Messages[key] == "" {
+			t.Fatalf("en カタログに %s が必要", key)
+		}
 	}
 	if enCatalog.Messages[KeyPromptNativeHistoryContextLoadCompleteSingle] == "" || enCatalog.Messages[KeyPromptNativeHistoryContextLoadCompleteMultiple] == "" {
 		t.Fatal("ネイティブ履歴の読み込み完了文言が en カタログに必要")

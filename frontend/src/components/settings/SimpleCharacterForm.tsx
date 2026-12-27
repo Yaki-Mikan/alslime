@@ -153,9 +153,11 @@ interface Props {
     value: SimpleCharacterConfig;
     onChange: (v: SimpleCharacterConfig) => void;
     uiCatalog?: I18NCatalog | null;
+    /** 全部の欄を入力できないようにする */
+    disabled?: boolean;
 }
 
-export const SimpleCharacterForm: React.FC<Props> = ({ value, onChange, uiCatalog = null }) => {
+export const SimpleCharacterForm: React.FC<Props> = ({ value, onChange, uiCatalog = null, disabled = false }) => {
     const t = createSimpleCharacterTranslator(uiCatalog);
     const [baseOpen, setBaseOpen] = useState(true);
     const [sections, setSections] = useState<Record<string, boolean>>({
@@ -190,7 +192,7 @@ export const SimpleCharacterForm: React.FC<Props> = ({ value, onChange, uiCatalo
     ];
 
     return (
-        <div className="flex flex-col gap-2 overflow-y-auto">
+        <fieldset disabled={disabled} className="min-w-0 flex flex-col gap-2 overflow-y-auto disabled:opacity-60">
             {/* ベース */}
             <Section label={t(SIMPLE_CHARACTER_I18N_KEYS.base)} isOpen={baseOpen} onToggle={() => setBaseOpen(o => !o)}>
                 <Field label={t(SIMPLE_CHARACTER_I18N_KEYS.name)}        value={value.base.name}      onChange={v => setBase({ name: v })} />
@@ -230,6 +232,6 @@ export const SimpleCharacterForm: React.FC<Props> = ({ value, onChange, uiCatalo
                     />
                 </Section>
             ))}
-        </div>
+        </fieldset>
     );
 };

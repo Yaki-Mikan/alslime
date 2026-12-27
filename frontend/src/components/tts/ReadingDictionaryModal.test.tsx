@@ -56,7 +56,7 @@ it('空欄では追加できず、追加すると欄が空になり一覧が置�
   vi.mocked(api.addReadingDictionaryEntry).mockResolvedValue([...entries, { key: '名古屋', reading: 'なごや' }]);
   fireEvent.click(add);
   expect(await screen.findByText('名古屋')).toBeInTheDocument();
-  expect(api.addReadingDictionaryEntry).toHaveBeenCalledWith('', '名古屋', 'なごや');
+  expect(api.addReadingDictionaryEntry).toHaveBeenCalledWith('', '名古屋', 'なごや', {});
   expect(keyField).toHaveValue('');
   expect(readingField).toHaveValue('');
 });
@@ -71,7 +71,7 @@ it('読み仮名欄の Enter で追加し、変換の確定の Enter では追�
   fireEvent.keyDown(readingField, { key: 'Enter', isComposing: true });
   expect(api.addReadingDictionaryEntry).not.toHaveBeenCalled();
   fireEvent.keyDown(readingField, { key: 'Enter' });
-  await waitFor(() => expect(api.addReadingDictionaryEntry).toHaveBeenCalledWith('', '京都', 'きょうと'));
+  await waitFor(() => expect(api.addReadingDictionaryEntry).toHaveBeenCalledWith('', '京都', 'きょうと', {}));
 });
 
 it('同じ文字列を入れると置き換えの案内が出て、入力不正はサーバーの文言を出す', async () => {
@@ -148,4 +148,33 @@ it('辞書が空なら登録が無いと出し、読み込みに失敗したら�
   vi.mocked(api.fetchReadingDictionary).mockRejectedValueOnce(new Error('down'));
   renderModal();
   expect(await screen.findByText('辞書を読み込めませんでした')).toBeInTheDocument();
+});
+
+it('行のチェックはその場で保存し、触った印だけを送る', async () => {
+  const marked = [{ key: '大阪', reading: 'おおさか', irodori: true, fish: true }];
+  vi.mocked(api.fetchReadingDictionary).mockResolvedValue(marked);
+  vi.mocked(api.addReadingDictionaryEntry).mockResolvedValue([{ ...marked[0], fish: false }]);
+  renderModal();
+  const fish = await screen.findByRole('checkbox', { name: '大阪: Fish Audio' });
+  expect(fish).toBeChecked();
+  fireEvent.click(fish);
+  await waitFor(() => expect(fish).not.toBeChecked());
+  expect(api.addReadingDictionaryEntry).toHaveBeenCalledWith('', '大阪', 'おおさか', { fish: false });
+  expect(screen.getByRole('checkbox', { name: '大阪: Irodori-TTS' })).toBeChecked();
+});
+
+it('追加の欄は、登録済みの言葉では今の印を出し、変えた印を送る', async () => {
+  const marked = [{ key: '大阪', reading: 'おおさか', irodori: true, fish: false }];
+  vi.mocked(api.fetchReadingDictionary).mockResolvedValue(marked);
+  vi.mocked(api.addReadingDictionaryEntry).mockResolvedValue(marked);
+  renderModal();
+  await screen.findByText('大阪');
+  const addFish = screen.getByRole('checkbox', { name: '追加: Fish Audio' });
+  expect(addFish).toBeChecked();
+  fireEvent.change(screen.getByRole('textbox', { name: '置き換える文字列' }), { target: { value: '大阪' } });
+  expect(addFish).not.toBeChecked();
+  fireEvent.change(screen.getByRole('textbox', { name: '読み仮名' }), { target: { value: 'おーさか' } });
+  fireEvent.click(screen.getByRole('checkbox', { name: '追加: Irodori-TTS' }));
+  fireEvent.click(screen.getByRole('button', { name: '追加' }));
+  await waitFor(() => expect(api.addReadingDictionaryEntry).toHaveBeenCalledWith('', '大阪', 'おーさか', { irodori: false, fish: false }));
 });

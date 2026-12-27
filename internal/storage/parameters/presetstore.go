@@ -12,6 +12,7 @@ package parameters
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"sync"
@@ -65,7 +66,8 @@ func (s *PresetStore) logicalFor(sid string) (string, error) {
 }
 
 // loadFile は schemaId のプリセットファイルを読み、presets 配列を返す。
-// 未存在・壊れている場合は空スライス（現行の「無ければ空」挙動）。
+// 空スライスを返すのはファイルが存在しないときだけ。読めない・壊れているときは失敗を返す
+// （空として扱うと、次の保存で中のプリセットが全部失われる）。
 func (s *PresetStore) loadFile(sid string) ([]any, error) {
 	logical, err := s.logicalFor(sid)
 	if err != nil {
@@ -84,9 +86,16 @@ func (s *PresetStore) loadFile(sid string) ([]any, error) {
 	}
 	var file map[string]any
 	if rerr := jsonstore.ReadJSON(path, &file); rerr != nil {
-		return nil, nil // 壊れているファイルは空扱い
+		return nil, rerr
 	}
-	presets, _ := file[keyPresets].([]any)
+	raw, exists := file[keyPresets]
+	if !exists || raw == nil {
+		return nil, nil
+	}
+	presets, ok := raw.([]any)
+	if !ok {
+		return nil, fmt.Errorf("プリセットの一覧の形が不正 (%s)", path)
+	}
 	return presets, nil
 }
 

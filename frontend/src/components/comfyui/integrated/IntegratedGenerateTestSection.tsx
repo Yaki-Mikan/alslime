@@ -36,6 +36,7 @@ import { resolveBackendError, resolveMessage, type I18NCatalog } from '../../../
 import { normalizeApiService, normalizeImageBackend } from '../apiservice/services';
 import { ApiGenerateResultDetails } from '../apiservice/ApiGenerateResultDetails';
 import { ToggleSwitch } from '../../common/ToggleSwitch';
+import { scrollListToSelected } from '../../../lib/listScroll';
 import { PlaceholderEntriesEditor } from '../PlaceholderEntriesEditor';
 import { PlaceholderPresetModal } from '../PlaceholderPresetModal';
 
@@ -100,6 +101,11 @@ export const IntegratedGenerateTestSection: React.FC<Props> = ({
     const [isCharDropdownOpen, setIsCharDropdownOpen] = useState(false);
     const [charSearchQuery, setCharSearchQuery] = useState('');
     const charDropdownRef = useRef<HTMLDivElement>(null);
+    const charListRef = useRef<HTMLDivElement>(null);
+    // 開いたときは、選択中のキャラクターが見える位置まで一覧を送る。
+    useEffect(() => {
+        if (isCharDropdownOpen) scrollListToSelected(charListRef.current);
+    }, [isCharDropdownOpen]);
 
     // タグカテゴリ + 各カテゴリのタグ一覧
     const [categories, setCategories] = useState<TagCategory[]>([]);
@@ -415,7 +421,7 @@ export const IntegratedGenerateTestSection: React.FC<Props> = ({
                                             autoFocus
                                         />
                                     </div>
-                                    <div className="max-h-48 overflow-y-auto custom-scrollbar">
+                                    <div ref={charListRef} className="relative max-h-48 overflow-y-auto custom-scrollbar">
                                         <button
                                             onClick={() => { setSelectedCharacter(''); setIsCharDropdownOpen(false); }}
                                             className={`w-full text-left px-3 py-1.5 text-sm hover:bg-surface-2 transition-colors ${
@@ -426,6 +432,7 @@ export const IntegratedGenerateTestSection: React.FC<Props> = ({
                                         </button>
                                         {filteredCharacters.map(c => (
                                             <button key={c.path}
+                                                data-selected={selectedCharacter === c.name || undefined}
                                                 onClick={() => { setSelectedCharacter(c.name); setIsCharDropdownOpen(false); }}
                                                 className={`w-full text-left px-3 py-1.5 text-sm hover:bg-surface-2 transition-colors ${
                                                     selectedCharacter === c.name ? 'bg-accent-soft text-fg' : 'text-fg-muted'

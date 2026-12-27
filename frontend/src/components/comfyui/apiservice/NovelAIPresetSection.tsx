@@ -12,6 +12,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import axios from 'axios';
 import { Sparkles, Plus, Copy, Trash2, Loader2, AlertTriangle, CheckCircle, Pencil, RotateCcw, Save } from 'lucide-react';
 import { ToggleSwitch } from '../../common/ToggleSwitch';
 import { keepFocusOnPointerDown } from '../../../lib/pointer';
@@ -21,6 +22,8 @@ import {
     DEFAULT_NOVELAI_MODEL,
     deleteApiServicePreset,
     getApiServiceCatalog,
+    listApiServicePresets,
+    renameApiServicePreset,
     saveApiServicePreset,
 } from '../../../api/comfyui';
 import type {
@@ -34,6 +37,7 @@ import type {
 } from '../../../api/comfyui';
 import type { I18NCatalog } from '../../../api/i18n';
 import { createComfyUIText, formatComfyText } from '../i18n';
+import { showConfirm, showPrompt } from '../../AppDialogHost';
 
 interface NovelAIPresetSectionProps {
     backendUrl: string;
@@ -126,6 +130,8 @@ const clonePreset = (preset: NovelAIPreset): NovelAIPreset => ({
     ),
 });
 
+const isNameTakenError = (e: unknown): boolean => axios.isAxiosError(e) && e.response?.status === 409;
+
 const inputClass = 'w-full bg-surface border border-line-strong rounded-lg px-3 py-2 text-sm text-fg outline-none focus:border-accent transition-colors disabled:opacity-50';
 const labelClass = 'text-xs text-fg-muted';
 
@@ -159,6 +165,11 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
     const [renaming, setRenaming] = useState<string | null>(null);
     // 自分で選ぶ・編集する・保存するなどの操作をまだしていない（選択は自動で決めたまま）
     const autoPicked = useRef(true);
+    // 複製・新規作成・名前変更のあと、一覧が届いたときに選ぶ名前
+    const nextName = useRef('');
+    // 編集欄へ入れたときの内容（保存していない編集があるかの比較用）
+    const loadedDraft = useRef('');
+    const isDirty = () => !!draft && JSON.stringify(draft) !== loadedDraft.current;
 
     useEffect(() => {
         if (!active || catalog) return;
@@ -177,19 +188,25 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
     }, [active, backendUrl, service, catalog]);
 
     const loadDraft = (preset: NovelAIPreset) => {
-        setDraft(clonePreset(preset));
+        const next = clonePreset(preset);
+        loadedDraft.current = JSON.stringify(next);
+        setDraft(next);
         setEditedModels([]);
     };
 
     // 一覧が変わったら選択を保つ。無ければ共通プリセット、それも無ければ先頭。
+    // 選択の名前と編集欄の中身は、必ずここで同じプリセットから同時に入れる。
     useEffect(() => {
+        const wanted = nextName.current;
+        nextName.current = '';
         if (presets.length === 0) {
             setSelectedName('');
             setDraft(null);
             setEditedModels([]);
             return;
         }
-        const current = presets.find(p => p.name === selectedName)
+        const current = presets.find(p => p.name === wanted)
+            ?? presets.find(p => p.name === selectedName)
             ?? presets.find(p => p.name === preferredName)
             ?? presets[0];
         setSelectedName(current.name);
@@ -211,17 +228,30 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
         () => catalog?.models.find(m => m.id === modelId),
         [catalog, modelId]
     );
+    // ステップ数・サンプラーが決まっているモデルでは、その値を表示して送る（保存した値は変えない）
+    const fixedSteps = model?.fixedSteps || undefined;
+    const fixedSampler = model?.fixedSampler || undefined;
+    const sendSteps = draft ? fixedSteps ?? draft.steps : 0;
+    const sendSampler = draft ? fixedSampler ?? draft.sampler : '';
     const schedules = useMemo(
-        () => (catalog && draft ? catalog.schedulesBySampler[draft.sampler] ?? [] : []),
-        [catalog, draft]
+        () => (catalog && sendSampler ? catalog.schedulesBySampler[sendSampler] ?? [] : []),
+        [catalog, sendSampler]
     );
     const values: NovelAIModelValues | null = useMemo(
         () => (draft ? novelAIModelValuesFor(draft, modelId, model) : null),
         [draft, modelId, model]
     );
 
+    // 保存していない編集があれば、破棄してよいかを確かめる
+    const confirmDiscard = async (): Promise<boolean> =>
+        !isDirty() || showConfirm(formatComfyText(NOVELAI.MESSAGES.DISCARD_CONFIRM, { name: selectedName }));
+
+    const showSaveError = (e: unknown) =>
+        setNotice({ ok: false, text: isNameTakenError(e) ? NOVELAI.MESSAGES.NAME_TAKEN : NOVELAI.MESSAGES.SAVE_FAILED });
+
     const update = (patch: Partial<NovelAIPreset>) => {
         autoPicked.current = false;
+        nextName.current = '';
         setDraft(prev => (prev ? { ...prev, ...patch } : prev));
         setNotice(null);
     };
@@ -229,6 +259,7 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
     // いま選んであるモデル用の値だけを変える。ほかのモデル用の値（保存済み・未保存とも）は変えない。
     const updateValues = (patch: Partial<NovelAIModelValues>) => {
         autoPicked.current = false;
+        nextName.current = '';
         setDraft(prev => {
             if (!prev) return prev;
             const next: NovelAIModelValues = { ...novelAIModelValuesFor(prev, modelId, model), ...patch };
@@ -239,10 +270,11 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
         setNotice(null);
     };
 
-    const selectPreset = (name: string) => {
+    const selectPreset = async (name: string) => {
         const found = presets.find(p => p.name === name);
-        if (!found) return;
+        if (!found || !(await confirmDiscard())) return;
         autoPicked.current = false;
+        nextName.current = '';
         setSelectedName(name);
         loadDraft(found);
         setNotice(null);
@@ -273,46 +305,54 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
     };
 
     const handleNew = async () => {
-        const name = prompt(NOVELAI.MESSAGES.NEW_PRESET_NAME)?.trim();
+        if (!(await confirmDiscard())) return;
+        const name = (await showPrompt(NOVELAI.MESSAGES.NEW_PRESET_NAME))?.trim();
         if (!name) return;
         autoPicked.current = false;
         setIsSaving(true);
         try {
             if (selectedName) {
-                await copyApiServicePreset(backendUrl, selectedName, name, service);
+                nextName.current = (await copyApiServicePreset(backendUrl, selectedName, name, service)).name;
             } else {
-                await saveApiServicePreset(backendUrl, { ...(draft as NovelAIPreset), name }, service);
+                // 一覧を読めていないだけのことがあるため、保存する前に同じ名前が無いかを確かめる
+                const existing = await listApiServicePresets(backendUrl, service);
+                if (existing.some(p => p.name.toLowerCase() === name.toLowerCase())) {
+                    setNotice({ ok: false, text: NOVELAI.MESSAGES.NAME_TAKEN });
+                    return;
+                }
+                nextName.current = (await saveApiServicePreset(backendUrl, { ...(draft as NovelAIPreset), name }, service)).name;
             }
+            setNotice(null);
             await onPresetsChanged();
-            setSelectedName(name);
         } catch (e) {
             console.error('[NovelAIPresetSection] new failed:', e);
-            setNotice({ ok: false, text: NOVELAI.MESSAGES.SAVE_FAILED });
+            showSaveError(e);
         } finally {
             setIsSaving(false);
         }
     };
 
     const handleCopy = async () => {
-        if (!selectedName) return;
-        const name = prompt(NOVELAI.MESSAGES.NEW_PRESET_NAME, `${selectedName} copy`)?.trim();
+        if (!selectedName || !(await confirmDiscard())) return;
+        const name = (await showPrompt(NOVELAI.MESSAGES.NEW_PRESET_NAME, `${selectedName} copy`))?.trim();
         if (!name) return;
         autoPicked.current = false;
         setIsSaving(true);
         try {
-            await copyApiServicePreset(backendUrl, selectedName, name, service);
+            nextName.current = (await copyApiServicePreset(backendUrl, selectedName, name, service)).name;
+            setNotice(null);
             await onPresetsChanged();
-            setSelectedName(name);
         } catch (e) {
             console.error('[NovelAIPresetSection] copy failed:', e);
-            setNotice({ ok: false, text: NOVELAI.MESSAGES.SAVE_FAILED });
+            showSaveError(e);
         } finally {
             setIsSaving(false);
         }
     };
 
     const handleRename = async () => {
-        if (!selectedName || !draft) return;
+        // Enter で送ったあとに欄から離れても、二重に送らない
+        if (!selectedName || !draft || isSaving) return;
         const name = (renaming ?? '').trim();
         if (!name || name === selectedName) {
             setRenaming(null);
@@ -322,14 +362,13 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
         setIsSaving(true);
         try {
             // 名前変更は、いま選んでいないモデル用の値も含めて全モデル分を新しい名前へ移す。
-            await saveApiServicePreset(backendUrl, { ...draft, name }, service);
-            await deleteApiServicePreset(backendUrl, selectedName, service);
+            nextName.current = (await renameApiServicePreset(backendUrl, selectedName, { ...draft, name }, service)).name;
+            setNotice(null);
             await onPresetsChanged();
-            setSelectedName(name);
             setRenaming(null);
         } catch (e) {
             console.error('[NovelAIPresetSection] rename failed:', e);
-            setNotice({ ok: false, text: NOVELAI.MESSAGES.SAVE_FAILED });
+            showSaveError(e);
         } finally {
             setIsSaving(false);
         }
@@ -337,11 +376,10 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
 
     const handleDelete = async () => {
         if (!selectedName) return;
-        if (!confirm(formatComfyText(NOVELAI.MESSAGES.DELETE_CONFIRM, { name: selectedName }))) return;
+        if (!(await showConfirm(formatComfyText(NOVELAI.MESSAGES.DELETE_CONFIRM, { name: selectedName })))) return;
         setIsSaving(true);
         try {
             await deleteApiServicePreset(backendUrl, selectedName, service);
-            setSelectedName('');
             await onPresetsChanged();
         } catch (e) {
             console.error('[NovelAIPresetSection] delete failed:', e);
@@ -351,7 +389,7 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
     };
 
     const tier: NovelAIFreeTier = freeTier ?? catalog?.freeTier ?? { enabled: false, maxPixels: 1048576, maxSteps: 28, maxSamples: 1 };
-    const showFreeTierWarning = draft ? exceedsFreeTier(draft, tier) : false;
+    const showFreeTierWarning = draft ? exceedsFreeTier({ ...draft, steps: sendSteps }, tier) : false;
 
     const changeSizePreset = useCallback((id: string) => {
         if (!draft) return;
@@ -438,8 +476,8 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
                 ) : (
                     <select
                         value={selectedName}
-                        onChange={(e) => selectPreset(e.target.value)}
-                        disabled={presets.length === 0}
+                        onChange={(e) => void selectPreset(e.target.value)}
+                        disabled={isSaving || presets.length === 0}
                         className="flex-1 bg-surface border border-accent rounded-lg px-3 py-1.5 text-sm text-fg focus:border-accent outline-none disabled:opacity-50"
                     >
                         {presets.length === 0 && <option value="">{API_SERVICE.MESSAGES.NO_PRESET}</option>}
@@ -467,7 +505,7 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
                     {showFreeTierWarning && (
                         <div className="flex items-start gap-2 px-3 py-2 rounded-lg text-xs bg-warn/10 border border-warn/40 text-warn">
                             <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-                            <span>{formatComfyText(NOVELAI.HELP.FREE_TIER_WARNING, { anlas: estimateAnlasPerImage(draft.width, draft.height, draft.steps) })}</span>
+                            <span>{formatComfyText(NOVELAI.HELP.FREE_TIER_WARNING, { anlas: estimateAnlasPerImage(draft.width, draft.height, sendSteps) })}</span>
                         </div>
                     )}
 
@@ -626,7 +664,7 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
                         <div className="grid grid-cols-2 gap-3">
                             <label className="space-y-1">
                                 <span className={labelClass}>{NOVELAI.LABELS.STEPS}</span>
-                                <input type="number" min={1} max={50} value={draft.steps} onChange={(e) => update({ steps: Number(e.target.value) })} className={inputClass} />
+                                <input type="number" min={1} max={50} value={sendSteps} disabled={!!fixedSteps} onChange={(e) => update({ steps: Number(e.target.value) })} className={inputClass} />
                             </label>
                             <label className="space-y-1">
                                 <span className={labelClass}>{NOVELAI.LABELS.SCALE}</span>
@@ -638,7 +676,7 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
                             </label>
                             <label className="space-y-1">
                                 <span className={labelClass}>{NOVELAI.LABELS.SAMPLER}</span>
-                                <select value={draft.sampler} onChange={(e) => {
+                                <select value={sendSampler} disabled={!!fixedSampler} onChange={(e) => {
                                     const nextSchedules = catalog.schedulesBySampler[e.target.value] ?? [];
                                     update({ sampler: e.target.value, noiseSchedule: nextSchedules.includes(draft.noiseSchedule) ? draft.noiseSchedule : (nextSchedules[0] ?? '') });
                                 }} className={inputClass}>
@@ -649,7 +687,7 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
                             </label>
                             <label className="space-y-1">
                                 <span className={labelClass}>{NOVELAI.LABELS.NOISE_SCHEDULE}</span>
-                                <select value={draft.noiseSchedule} disabled={schedules.length === 0} onChange={(e) => update({ noiseSchedule: e.target.value })} className={inputClass}>
+                                <select value={schedules.includes(draft.noiseSchedule) ? draft.noiseSchedule : (schedules[0] ?? '')} disabled={schedules.length === 0} onChange={(e) => update({ noiseSchedule: e.target.value })} className={inputClass}>
                                     {schedules.map(id => (
                                         <option key={id} value={id}>{catalog.schedules.find(s => s.id === id)?.label ?? id}</option>
                                     ))}
@@ -669,6 +707,7 @@ export const NovelAIPresetSection: React.FC<NovelAIPresetSectionProps> = ({
                                 </label>
                             )}
                         </div>
+                        {(fixedSteps || fixedSampler) && <p className="text-xs text-fg-muted">{NOVELAI.HELP.FIXED_BY_MODEL}</p>}
                         <ToggleSwitch checked={values.varietyBoost} onChange={(v) => updateValues({ varietyBoost: v })} label={NOVELAI.LABELS.VARIETY_BOOST} labelPosition="right" accent="green" size="sm" disabled={!model || model.varietyBoostSigma <= 0} />
                         {model && model.varietyBoostSigma <= 0 && <p className="text-xs text-fg-muted">{NOVELAI.HELP.VARIETY_UNAVAILABLE}</p>}
                     </CollapsibleSection>

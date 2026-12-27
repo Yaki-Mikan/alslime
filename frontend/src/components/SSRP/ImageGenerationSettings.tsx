@@ -35,6 +35,10 @@ interface ImageGenerationSettingsProps {
     uiCatalog: I18NCatalog | null;
 }
 
+/** API サービス用の指示ファイルの ID の、モデルの世代ごとの接頭辞。 */
+const API_V5_DIRECTIVE_PREFIX = 'api_v5_';
+export const API_V45_DIRECTIVE_PREFIX = 'api_v4_5_';
+
 const I18N_KEYS = {
     title: 'ssrp.imageGenSettings.title',
     workflow: 'ssrp.imageGenSettings.workflow',
@@ -93,7 +97,13 @@ export const ImageGenerationSettings: React.FC<ImageGenerationSettingsProps> = (
                 const directiveList = await listComfyDirectives(backendUrl, backend);
                 if (canceled) return;
                 setTemplateNames(templates.filter(tpl => tpl.hasWorkflow).map(tpl => tpl.name));
-                setDirectives(directiveList);
+                // API サービスの指示ファイルはモデルの世代ごとに分かれるが、会話で選ぶのは形式だけなので、
+                // 片方の世代の並びから 6 形式の一覧を作る（ID と表示名は世代の付かないものを使う）。
+                setDirectives(backend === 'api'
+                    ? directiveList
+                        .filter(d => d.id.startsWith(API_V5_DIRECTIVE_PREFIX))
+                        .map(d => ({ ...d, id: `api_${d.id.slice(API_V5_DIRECTIVE_PREFIX.length)}` }))
+                    : directiveList);
                 setLoadError(false);
                 if (config) {
                     setImageBackend(backend);
@@ -215,11 +225,12 @@ export const ImageGenerationSettings: React.FC<ImageGenerationSettingsProps> = (
  * natural_third / natural_short / natural_third_short）を、実行時に使う
  * directiveMode 値へ対応付ける。
  * バックエンド comfyui.DirectiveFileForMode の対応表と一致させること。
- * API サービス用の ID（api_ 接頭辞）も同じ形式値へ写す（形式の値の種類は両側で同じ。
+ * API サービス用の ID（api_・api_v5_・api_v4_5_ 接頭辞）も同じ形式値へ写す（形式の値の種類は両側で同じ。
  * どの形式を選んでいるかは、ComfyUI 用と API サービス用で別の項目に保存する）。
  */
 export const directiveModeForDirectiveId = (id: string): string => {
-    const base = id.startsWith('api_') ? id.slice(4) : id;
+    const prefix = [API_V45_DIRECTIVE_PREFIX, API_V5_DIRECTIVE_PREFIX, 'api_'].find(p => id.startsWith(p)) ?? '';
+    const base = id.slice(prefix.length);
     switch (base) {
         case 'danbooru': return 'danbooru_only';
         case 'natural': return 'natural_language';

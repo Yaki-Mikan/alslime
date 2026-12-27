@@ -75,6 +75,10 @@ export const TagMappingTab: React.FC<TagMappingTabProps> = ({ backendUrl, uiCata
     const [mapping, setMapping] = useState<TagMappingFile | null>(null);
     const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
     const [isLoading, setIsLoading] = useState(false);
+    // 読めなかったものを空として扱うと、保存したときに元のタグが消える。読めるまで追加と保存をさせない
+    const [categoriesLoaded, setCategoriesLoaded] = useState(false);
+    const [loadFailed, setLoadFailed] = useState(false);
+    const [reloadCount, setReloadCount] = useState(0);
     const [isDirty, setIsDirty] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
     const [loraDirConfig, setLoraDirConfig] = useState<LoraDirConfig | null>(null);
@@ -83,6 +87,11 @@ export const TagMappingTab: React.FC<TagMappingTabProps> = ({ backendUrl, uiCata
     const [imageBackend, setImageBackend] = useState<ImageBackend>('comfyui');
     const [apiPresets, setApiPresets] = useState<NovelAIPreset[]>([]);
     const isComfy = imageBackend === 'comfyui';
+    // 保存していない編集があるか。届いた内容で編集を上書きしないために、通信の後でも今の値を見る
+    const hasUnsavedRef = useRef(false);
+    hasUnsavedRef.current = isDirty || loraDirDirty;
+    const loadedCategoryRef = useRef('');
+    loadedCategoryRef.current = mapping?.categoryId ?? '';
     const [query, setQuery] = useState('');
     const [sortOrder, setSortOrder] = useState<'none' | 'asc' | 'desc'>('none');
     const [pendingCategory, setPendingCategory] = useState<string | null>(null);
@@ -138,29 +147,42 @@ export const TagMappingTab: React.FC<TagMappingTabProps> = ({ backendUrl, uiCata
             if (!alive) return;
             setCategories(bundle.categories);
             setCounts(Object.fromEntries(bundle.mappings.map(m => [m.categoryId, m.tags.length])));
-            setLoraDirConfig(dirs);
+            setCategoriesLoaded(true);
+            if (!hasUnsavedRef.current) setLoraDirConfig(dirs);
             setTemplates(templateList);
             if (cfg) setImageBackend(normalizeImageBackend(cfg.imageBackend));
             setApiPresets(presets);
             setCategoryId(prev => prev || bundle.categories[0]?.id || '');
-        }).catch(() => {});
+        }).catch(() => { if (alive && !categoriesLoaded) setLoadFailed(true); });
         return () => { alive = false; };
-    }, [active, backendUrl]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [active, backendUrl, reloadCount]);
 
-    // 分類を読み込む
+    // 分類を読み込む。タブへ戻ったときに保存していない編集があれば、読み直さずにそのまま続けられるようにする
     useEffect(() => {
         if (!active || !categoryId) return;
+        const isEditing = () => hasUnsavedRef.current && loadedCategoryRef.current === categoryId;
+        if (isEditing()) {
+            setIsLoading(false);
+            return;
+        }
         let alive = true;
         setIsLoading(true);
+        setLoadFailed(false);
         getTagMapping(backendUrl, categoryId)
             .then(data => {
-                if (!alive) return;
-                setMapping({ ...data, tags: data.tags.map(tag => ({ ...tag, lora: withTrailingEmptyLora(tag.lora) })) });
+                if (!alive || isEditing()) return;
+                setMapping({ ...data, categoryId, tags: data.tags.map(tag => ({ ...tag, lora: withTrailingEmptyLora(tag.lora) })) });
             })
-            .catch(() => { if (alive) setMapping({ categoryId, tags: [] }); })
+            .catch(() => {
+                if (!alive || isEditing()) return;
+                setMapping(null);
+                setSelectedIndex(null);
+                setLoadFailed(true);
+            })
             .finally(() => { if (alive) setIsLoading(false); });
         return () => { alive = false; };
-    }, [active, backendUrl, categoryId]);
+    }, [active, backendUrl, categoryId, reloadCount]);
 
     // 表に出す LoRA のトリガーワードをまとめて読む（表示だけ）
     const usedLoras = useMemo(
@@ -231,7 +253,7 @@ export const TagMappingTab: React.FC<TagMappingTabProps> = ({ backendUrl, uiCata
             return;
         }
         const apply = (value: boolean) => setMapping(prev => {
-            if (!prev) return prev;
+            if (!prev || prev.categoryId !== categoryId) return prev;
             const tags = [...prev.tags];
             tags[index] = { ...tags[index], enabled: value ? undefined : false };
             return { ...prev, tags };
@@ -280,7 +302,7 @@ export const TagMappingTab: React.FC<TagMappingTabProps> = ({ backendUrl, uiCata
     };
 
     const save = async (): Promise<boolean> => {
-        if (!mapping || !categoryId) return false;
+        if (!mapping || mapping.categoryId !== categoryId) return false;
         setIsSaving(true);
         try {
             const clean: TagMappingFile = {
@@ -311,6 +333,7 @@ export const TagMappingTab: React.FC<TagMappingTabProps> = ({ backendUrl, uiCata
 
     const moveTo = (id: string) => {
         setCategoryId(id);
+        setMapping(null);
         setSelectedIndex(null);
         setIsDirty(false);
         setLoraPickerIdx(null);
@@ -382,7 +405,7 @@ export const TagMappingTab: React.FC<TagMappingTabProps> = ({ backendUrl, uiCata
             <aside className="flex flex-col min-h-0 border-b lg:border-b-0 lg:border-r border-line max-h-[30vh] lg:max-h-none">
                 <div className="shrink-0 flex items-center gap-2 px-3 py-2.5 border-b border-line">
                     <span className="text-xs font-bold text-fg-muted">{t(MATERIAL_I18N_KEYS.tagsCategories)}</span>
-                    <Button size="sm" variant="ghost" className="ml-auto" onClick={() => { setAddError(''); setAddOpen(true); }}>
+                    <Button size="sm" variant="ghost" className="ml-auto" disabled={!categoriesLoaded} onClick={() => { setAddError(''); setAddOpen(true); }}>
                         <Plus size={14} />
                         {t(MATERIAL_I18N_KEYS.tagsAddCategory)}
                     </Button>
@@ -416,13 +439,21 @@ export const TagMappingTab: React.FC<TagMappingTabProps> = ({ backendUrl, uiCata
                 {isComfy && loraDirConfig && currentCategory && (
                     <div className="shrink-0 px-4 py-2.5 border-b border-line">
                         <label className={labelCls} htmlFor="tag-lora-dir">{TAG_MAPPING.LABELS.LORA_DIRECTORY}</label>
-                        <TextField id="tag-lora-dir" value={currentLoraDir} onChange={e => updateLoraDir(e.target.value)} placeholder={TAG_MAPPING.PLACEHOLDERS.LORA_DIRECTORY} className="h-8 text-xs max-w-sm" />
+                        <TextField id="tag-lora-dir" disabled={!mapping} value={currentLoraDir} onChange={e => updateLoraDir(e.target.value)} placeholder={TAG_MAPPING.PLACEHOLDERS.LORA_DIRECTORY} className="h-8 text-xs max-w-sm" />
                         <p className="mt-1 text-xs text-fg-muted">{TAG_MAPPING.HELP.LORA_DIRECTORY_DESC}</p>
                     </div>
                 )}
                 <div className="flex-1 min-h-0 overflow-auto">
                     {isLoading ? (
                         <p className="p-4 text-xs text-fg-muted">{t(MATERIAL_I18N_KEYS.listLoading)}</p>
+                    ) : loadFailed ? (
+                        <div role="alert" className="p-4 flex flex-col items-start gap-2 text-xs text-danger">
+                            <p>{t(MATERIAL_I18N_KEYS.tagsLoadFailed)}</p>
+                            <Button size="sm" variant="secondary" onClick={() => { setLoadFailed(false); setReloadCount(n => n + 1); }}>
+                                <RefreshCw size={14} />
+                                {t(MATERIAL_I18N_KEYS.tagsReload)}
+                            </Button>
+                        </div>
                     ) : (
                         <table className="w-full min-w-[36rem] text-sm">
                             <thead className="sticky top-0 bg-panel-solid text-xs text-fg-muted whitespace-nowrap">
@@ -486,7 +517,7 @@ export const TagMappingTab: React.FC<TagMappingTabProps> = ({ backendUrl, uiCata
                         <Plus size={14} />
                         {COMMON.BUTTONS.NEW_ADD}
                     </Button>
-                    <Button size="sm" variant="primary" className="ml-auto" disabled={isSaving || (!isDirty && !loraDirDirty)} onClick={() => { void save(); }}>
+                    <Button size="sm" variant="primary" className="ml-auto" disabled={isSaving || !mapping || (!isDirty && !loraDirDirty)} onClick={() => { void save(); }}>
                         <Save size={14} />
                         {isSaving ? COMMON.BUTTONS.SAVING : COMMON.BUTTONS.SAVE}
                     </Button>

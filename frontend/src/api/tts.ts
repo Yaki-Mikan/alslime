@@ -1,4 +1,4 @@
-// TTS（Irodori-TTS連携・音声読み上げ）API クライアント。
+// TTS（音声読み上げ）API クライアント。
 // バックエンドの /api/tts/*（ttsgate 配下。支援者ゲート・サイドカー/in-process 共通形状）を呼ぶ。
 import axios from '../lib/axios';
 
@@ -9,12 +9,39 @@ export type TTSReadTarget = 'dialogue' | 'dialogueAndNarration';
 // 音声形式（初版は wav / mp3）。
 export type TTSResponseFormat = 'wav' | 'mp3';
 
+// 読み上げの種類（バックエンドの coreapi.TTSProvider* と一致させる）。
+export type TTSProvider = 'irodori' | 'fishLocal' | 'fishApi';
+
+// 自前の Fish Audio サーバーの設定。sampling は画面に欄が無く、読んだ値をそのまま送り返す。
+export interface TTSFishLocalConfig {
+    connectionUrl: string;
+    connectTimeoutSeconds: number;
+    narratorVoiceId: string;
+    sampling?: Record<string, number>;
+}
+
+// Fish Audio の API の設定。maxConcurrency は同時に送る数。
+export interface TTSFishAPIConfig {
+    narratorVoiceId: string;
+    maxConcurrency: number;
+    sampling?: Record<string, number>;
+}
+
 // TTSConfig は GET /api/tts/config の応答。apiKey の値は返らず apiKeySet だけが来る。
 export interface TTSConfig {
     version: number;
     connectionUrl: string;
     connectTimeoutSeconds: number;
     apiKeySet: boolean;
+    // 選んでいる種類。切り替えは setTTSProvider だけで行い、設定の保存で送っても使われない。
+    // ここから availableProviders までは、種類に対応していない古い読み上げモジュールでは無い
+    provider?: TTSProvider;
+    fishLocal?: TTSFishLocalConfig;
+    fishApi?: TTSFishAPIConfig;
+    // API キーの有無（種類ごと。応答だけ）
+    apiKeySets?: Partial<Record<TTSProvider, boolean>>;
+    // この構成で選べる種類（応答だけ。並べる順）
+    availableProviders?: TTSProvider[];
     narratorEnabled: boolean;
     narratorVoiceId: string;
     autoReadEnabled: boolean;
@@ -27,6 +54,13 @@ export interface TTSConfig {
     speed: number;
     cfgScaleCaption: number;
     cfgScaleSpeaker: number;
+    // v5 のモデルの、声質の説明・話し方の説明の効き具合の全体既定値（画面に欄は無く、読んだ値をそのまま送り返す）
+    cfgScaleVoice: number;
+    cfgScaleStyle: number;
+    // 接続先のモデルの世代（'v4' / 'v5'。空は v4）と、声質の説明を使えるかの控え。
+    // 接続先から取った値だけで更新され、保存で送った値は使われない
+    modelGeneration: string;
+    modelVoiceCaptionSupported: boolean;
     // 生成のステップ数（1〜100）。少ないほど速く軽いが音質は落ちる
     numSteps: number;
     chunkSilenceSeconds: number;
@@ -46,7 +80,7 @@ export interface TTSConfig {
 
 // TTSConfigUpdate は POST /api/tts/config の送信形。
 // apiKey は「非空なら更新・空なら既存維持」。明示的に消すときだけ clearApiKey を使う。
-export interface TTSConfigUpdate extends Omit<TTSConfig, 'apiKeySet' | 'irodoriServerDirDefault'> {
+export interface TTSConfigUpdate extends Omit<TTSConfig, 'apiKeySet' | 'apiKeySets' | 'availableProviders' | 'irodoriServerDirDefault'> {
     apiKey?: string;
     clearApiKey?: boolean;
 }
@@ -77,12 +111,26 @@ export async function saveTTSConfig(backendUrl: string, config: TTSConfigUpdate)
     return res.data;
 }
 
+// setTTSProvider は読み上げの種類を切り替える（ほかの設定は変えない）。
+export async function setTTSProvider(backendUrl: string, provider: TTSProvider): Promise<void> {
+    await axios.put(`${backendUrl}/api/tts/provider`, { provider });
+}
+
 // ===== 読み仮名辞書 =====
+
+// 辞書の言葉をどの読み上げに当てるか。fish は自前のサーバーと API の両方。
+export interface ReadingDictionaryTargets {
+    irodori: boolean;
+    fish: boolean;
+}
 
 // ReadingDictionaryEntry は辞書の1件。読み上げのとき key を reading へ置き換えて送る。
 export interface ReadingDictionaryEntry {
     key: string;
     reading: string;
+    // 種類に対応していない古い読み上げモジュールでは無い
+    irodori?: boolean;
+    fish?: boolean;
 }
 
 // 読み仮名辞書の API はどれも辞書全体（追加した順）を返す。画面はそれで一覧を置き換える。
@@ -91,9 +139,10 @@ export async function fetchReadingDictionary(backendUrl: string): Promise<Readin
     return res.data.entries ?? [];
 }
 
-// addReadingDictionaryEntry は1件を追加する。同じキーがあれば読み仮名だけを置き換える。
-export async function addReadingDictionaryEntry(backendUrl: string, key: string, reading: string): Promise<ReadingDictionaryEntry[]> {
-    const res = await axios.post<{ entries: ReadingDictionaryEntry[] }>(`${backendUrl}/api/tts/reading-dictionary/entries`, { key, reading });
+// addReadingDictionaryEntry は1件を追加する。同じキーがあれば読み仮名と、
+// 指定した印だけを置き換える（印を省くと、登録済みの言葉では今の印が残る）。
+export async function addReadingDictionaryEntry(backendUrl: string, key: string, reading: string, targets: Partial<ReadingDictionaryTargets> = {}): Promise<ReadingDictionaryEntry[]> {
+    const res = await axios.post<{ entries: ReadingDictionaryEntry[] }>(`${backendUrl}/api/tts/reading-dictionary/entries`, { key, reading, ...targets });
     return res.data.entries ?? [];
 }
 
@@ -108,6 +157,7 @@ export async function deleteReadingDictionaryEntries(backendUrl: string, keys: s
 // TTSConnectionTestInput は接続確認の入力。保存済み設定ではなく、画面で入力中の値を送る。
 // apiKey / clearApiKey の意味は TTSConfigUpdate と同じ（空は保存済みキーを引き継ぐ）。
 export interface TTSConnectionTestInput {
+    provider?: TTSProvider;
     connectionUrl: string;
     connectTimeoutSeconds: number;
     apiKey?: string;
@@ -127,12 +177,19 @@ export interface TTSPresetVoiceDesign {
     text: string;
 }
 
+// 会話設定側の声の説明のうち、v5 のモデル用のもの（声質と話し方それぞれに追記・置換を選べる）。
+export interface TTSPresetVoiceDesignV5 {
+    voice: TTSPresetVoiceDesign;
+    style: TTSPresetVoiceDesign;
+}
+
 export interface TTSReadRequest {
     sessionId: string;
     messageId: string;
     // turnId 指定時は TURN 単位実行（再作成を含む）。省略は1応答全体。
     turnId?: string;
     presetVoiceDesign?: Record<string, TTSPresetVoiceDesign>;
+    presetVoiceDesignV5?: Record<string, TTSPresetVoiceDesignV5>;
 }
 
 // 読み上げ開始の応答。empty は読み上げ対象なし（ジョブ未登録）、
@@ -236,12 +293,36 @@ export function ttsChunkAudioPath(backendUrl: string, sessionId: string, message
 
 export interface TTSVoice {
     id: string;
+    // 画面に出す名前（無ければ id）と、参照音声の書き起こし
+    name?: string;
+    text?: string;
+    // 参照音声・Latent・話者埋め込みのどれかを持つ声か。v5 のモデルでは、
+    // こうした声と声質の説明を同時に使えない
+    hasReference: boolean;
 }
 
-export async function fetchTTSVoices(backendUrl: string): Promise<TTSVoice[]> {
+// fetchTTSVoices は指定した種類の声の一覧を取る。種類を省くと、種類に対応していない
+// 古い読み上げモジュール用の窓口（Irodori-TTS への中継）を使う。
+export async function fetchTTSVoices(backendUrl: string, provider?: TTSProvider): Promise<TTSVoice[]> {
+    if (provider) {
+        const list = await axios.get<{ voices: TTSVoice[] }>(`${backendUrl}/api/tts/voices`, { params: { provider } });
+        return list.data.voices ?? [];
+    }
     const res = await axios.get(`${backendUrl}/api/tts/proxy/v1/audio/voices`);
-    const data = (res.data?.data ?? []) as { id?: string }[];
-    return data.filter((v): v is TTSVoice => Boolean(v.id));
+    const data = (res.data?.data ?? []) as {
+        id?: string;
+        ref_wav?: string | null;
+        ref_wavs?: string[] | null;
+        ref_latent?: string | null;
+        ref_latents?: string[] | null;
+        ref_embed?: string | null;
+    }[];
+    return data
+        .filter(v => Boolean(v.id))
+        .map(v => ({
+            id: v.id as string,
+            hasReference: Boolean(v.ref_wav || v.ref_wavs?.length || v.ref_latent || v.ref_latents?.length || v.ref_embed),
+        }));
 }
 
 export async function uploadTTSVoice(backendUrl: string, voiceId: string, file: File): Promise<void> {
@@ -272,11 +353,36 @@ export async function getTTSServerCapabilities(backendUrl: string): Promise<TTSS
     return res.data;
 }
 
-// 文体指示の対応絵文字一覧（P3#2）。絵文字説明ファイルのパース結果。
+// 接続先で選ばれているモデルの世代など。checked=false は接続先から取れておらず、
+// 前に取れたときの控えの値が入っている（meanflow は控えに無いため false）。
+export interface TTSModelInfo {
+    generation: 'v4' | 'v5';
+    // 声質の説明を使えるモデルか
+    voiceCaptionSupported: boolean;
+    // 少ないステップで生成する速いモデルか
+    meanflow: boolean;
+    checked: boolean;
+}
+
+export async function getTTSModelInfo(backendUrl: string): Promise<TTSModelInfo> {
+    const res = await axios.get(`${backendUrl}/api/tts/model-info`);
+    return res.data;
+}
+
+// 文体指示の対応絵文字一覧（P3#2。絵文字説明ファイルのパース結果）と、
+// v5 のモデル用の範囲を囲むタグの名前の一覧。
 // 表示・画像生成分析の常時除去に使う（未配置・未導入は空一覧）。
-export async function getTTSEmojiList(backendUrl: string): Promise<string[]> {
+export interface TTSMarkupList {
+    emojis: string[];
+    tags: string[];
+}
+
+export async function getTTSEmojiList(backendUrl: string): Promise<TTSMarkupList> {
     const res = await axios.get(`${backendUrl}/api/tts/emoji-list`);
-    return (res.data?.emojis ?? []) as string[];
+    return {
+        emojis: (res.data?.emojis ?? []) as string[],
+        tags: (res.data?.tags ?? []) as string[],
+    };
 }
 
 // ===== エンジン管理（P3#5。runtime系APIを持つサーバーのみ・プロキシ経由） =====
@@ -291,6 +397,10 @@ export interface TTSRuntimeModel {
     loaded?: boolean;
     // 一覧に無いモデル（ローカルパスや手で指定したリポジトリ）
     custom?: boolean;
+    // モデルの世代・声質の説明を使えるか・速いモデルか（世代を返すサーバーだけが返す）
+    generation?: 'v4' | 'v5';
+    voice_caption_supported?: boolean;
+    meanflow?: boolean;
 }
 
 // TTSRuntimeState は GET /v1/runtime/models の runtime ブロック（現在のモデル状態）。
@@ -299,6 +409,10 @@ export interface TTSRuntimeState {
     loaded?: boolean;
     loading?: boolean;
     checkpoint_path?: string;
+    // 選んでいるモデルの世代など（世代を返すサーバーだけが返す）
+    generation?: 'v4' | 'v5';
+    voice_caption_supported?: boolean;
+    meanflow?: boolean;
 }
 
 // TTSModelDownloadState はモデルのダウンロードの進み具合（サーバーは最後の結果を次の開始まで残す）。
@@ -486,6 +600,15 @@ export interface TTSCharacterConfig {
     voiceDesignCaption: string;
     cfgScaleCaption: number | null;
     cfgScaleSpeaker: number | null;
+    // v5 のモデル用の、声質の説明・話し方の説明と、その効き具合の上書き（null は全体既定値）。
+    // voiceDesignCaption と cfgScaleCaption は v4 のモデル用
+    voiceCaption: string;
+    styleCaption: string;
+    cfgScaleVoice: number | null;
+    cfgScaleStyle: number | null;
+    // Fish Audio で使う声（種類ごと）。voiceId と声の説明は Irodori-TTS 用
+    fishLocal?: { voiceId: string };
+    fishApi?: { voiceId: string };
     readEnabled: boolean;
     volumeGain: number;
 }
@@ -535,7 +658,7 @@ export async function encodeTTSLatent(backendUrl: string, params: TTSLatentEncod
 // previewTTS は試聴の単発合成（音声 Blob を返す。キャンセルはリクエスト中断＝signal）。
 export async function previewTTS(
     backendUrl: string,
-    body: { text: string; voiceId?: string; characterName?: string },
+    body: { text: string; voiceId?: string; characterName?: string; provider?: TTSProvider },
     signal?: AbortSignal,
 ): Promise<Blob> {
     const res = await axios.post(`${backendUrl}/api/tts/preview`, body, { responseType: 'blob', signal });
@@ -546,6 +669,11 @@ export async function previewTTS(
 // 公開ビルドで401になるため、blob 取得 → objectURL 化する
 // （resolveAuthedImageUrl と同じ方式。モジュールスコープでキャッシュしてリークを抑える）。
 const audioObjectUrls = new Map<string, string>();
+// 会話ごとの、音声を手放した回数。取得中に手放されたかどうかを見分ける。
+const audioReleaseCounts = new Map<string, number>();
+
+const ttsSessionAudioPrefix = (backendUrl: string, sessionId: string) =>
+    `${backendUrl}/api/tts/audio/${encodeURIComponent(sessionId)}/`;
 
 // 音声はサーバーが no-store で返すが、再作成で同じURLの中身が差し替わるため、
 // ブラウザ側の経験的キャッシュにも掛からないよう取得時に no-cache を明示する。
@@ -554,7 +682,14 @@ const AUDIO_FETCH_HEADERS = { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } 
 export async function resolveAuthedAudioUrl(url: string): Promise<string> {
     const cached = audioObjectUrls.get(url);
     if (cached) return cached;
+    const releaseCounts = new Map(audioReleaseCounts);
     const res = await axios.get(url, { responseType: 'blob', headers: AUDIO_FETCH_HEADERS });
+    for (const [prefix, count] of audioReleaseCounts) {
+        if (url.startsWith(prefix) && releaseCounts.get(prefix) !== count) throw new Error('audio released');
+    }
+    // 同じ音声を同時に取得していたら、先に届いた方を使う（後の分で上書きすると手放せなくなる）。
+    const arrived = audioObjectUrls.get(url);
+    if (arrived) return arrived;
     const objectUrl = URL.createObjectURL(res.data);
     audioObjectUrls.set(url, objectUrl);
     return objectUrl;
@@ -574,5 +709,14 @@ export function releaseAuthedAudioUrl(url: string): void {
     if (cached) {
         URL.revokeObjectURL(cached);
         audioObjectUrls.delete(url);
+    }
+}
+
+// 会話の音声をメモリから手放す。取得中のものは、届いても控えに残さない。
+export function releaseSessionAudio(backendUrl: string, sessionId: string): void {
+    const prefix = ttsSessionAudioPrefix(backendUrl, sessionId);
+    audioReleaseCounts.set(prefix, (audioReleaseCounts.get(prefix) ?? 0) + 1);
+    for (const url of Array.from(audioObjectUrls.keys())) {
+        if (url.startsWith(prefix)) releaseAuthedAudioUrl(url);
     }
 }

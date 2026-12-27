@@ -59,6 +59,8 @@ func Register(mux *http.ServeMux, deps Deps) {
 	mux.HandleFunc(http.MethodDelete+" "+config.APIPrefix+routeSessionDelete, handleDelete(deps))
 	mux.HandleFunc(http.MethodGet+" "+config.APIPrefix+routeChatHistory, handleHistory(deps))
 	mux.HandleFunc(http.MethodPost+" "+config.APIPrefix+routeChatHistoryUpdate, handleHistoryUpdate(deps))
+	mux.HandleFunc(http.MethodPost+" "+config.APIPrefix+routeSessionSummary, handleSummaryUpdate(deps))
+	mux.HandleFunc(http.MethodDelete+" "+config.APIPrefix+routeSessionSummary, handleSummaryDelete(deps))
 }
 
 type listResponse struct {
@@ -87,10 +89,23 @@ type resumeResponse struct {
 	ModelType   sessiondom.ModelType `json:"modelType"`
 	LastModel   string               `json:"lastModel,omitempty"`
 	ActiveJobID string               `json:"activeJobId,omitempty"`
+	// ActiveJobType は ActiveJobID の種別。要約は応答を返さないため、画面が送信と区別して待つ。
+	ActiveJobType string               `json:"activeJobType,omitempty"`
+	Summaries     []sessiondom.Summary `json:"summaries"`
 }
 
 type historyResponse struct {
-	Messages []sessiondom.Message `json:"messages"`
+	Messages  []sessiondom.Message `json:"messages"`
+	Summaries []sessiondom.Summary `json:"summaries"`
+}
+
+type summaryUpdateRequest struct {
+	Content string `json:"content"`
+}
+
+type summariesResponse struct {
+	Success   bool                 `json:"success"`
+	Summaries []sessiondom.Summary `json:"summaries"`
 }
 
 type applySSRPRequest struct {
@@ -165,7 +180,7 @@ func handleResume(deps Deps) http.HandlerFunc {
 			if deps.RegisteredTempCharacters == nil || s.SSRPSettings == nil {
 				return false
 			}
-			return tempcharacters.Reconcile(s.SSRPSettings, deps.RegisteredTempCharacters())
+			return tempcharacters.ReconcileWith(s.SSRPSettings, deps.RegisteredTempCharacters)
 		})
 		if err != nil {
 			writeReadError(w, err)
@@ -194,12 +209,14 @@ func handleResume(deps Deps) http.HandlerFunc {
 			IsSSRP:     isSSRP,
 			ModelType:  modelType,
 			LastModel:  session.LastModel,
+			Summaries:  summariesOf(session),
 		}
 		if res.LastModel == "" && session.SSRPSettings != nil {
 			res.LastModel, _ = session.SSRPSettings["lastModel"].(string)
 		}
 		if active, ok := deps.Queue.ActiveBySessionID(req.SessionID); ok {
 			res.ActiveJobID = active.JobID
+			res.ActiveJobType = string(active.Type)
 		}
 		writeJSON(w, res)
 	}
@@ -259,6 +276,12 @@ func handleDelete(deps Deps) http.HandlerFunc {
 			apierror.Write(w, apierror.BadRequestKey(errKeySessionIDRequired))
 			return
 		}
+		// 応答待ちや要約の途中なら先に止める（消した会話のために AI を動かし続けない）。
+		if deps.Queue != nil {
+			if active, ok := deps.Queue.ActiveBySessionID(sessionID); ok {
+				deps.Queue.Cancel(active.JobID)
+			}
+		}
 		// 正本を削除し、紐づくネイティブ掃除のための binding を受け取る。
 		deleted, err := deps.Sessions.Delete(sessionID)
 		if err != nil {
@@ -306,12 +329,12 @@ func nativeBindingIDs(session sessiondom.UnifiedSession) (gemini, claude, antigr
 
 func handleHistory(deps Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		messages, err := deps.Sessions.History(r.PathValue(pathParamSessionID))
+		session, err := deps.Sessions.Read(r.PathValue(pathParamSessionID))
 		if err != nil {
 			writeReadError(w, err)
 			return
 		}
-		writeJSON(w, historyResponse{Messages: messages})
+		writeJSON(w, historyResponse{Messages: session.Messages, Summaries: summariesOf(session)})
 	}
 }
 
@@ -332,6 +355,54 @@ func handleHistoryUpdate(deps Deps) http.HandlerFunc {
 		}
 		writeJSON(w, simpleSuccessResponse{Success: true})
 	}
+}
+
+func handleSummaryUpdate(deps Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req summaryUpdateRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			apierror.Write(w, apierror.BadRequestKey(errKeyInvalidJSONBody))
+			return
+		}
+		writeSummaryChange(w, deps, r, func(sessionID, summaryID string) (sessiondom.UnifiedSession, error) {
+			return deps.Sessions.UpdateSummary(sessionID, summaryID, req.Content)
+		})
+	}
+}
+
+func handleSummaryDelete(deps Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		writeSummaryChange(w, deps, r, deps.Sessions.DeleteSummary)
+	}
+}
+
+// writeSummaryChange は要約の変更を行い、変更後の要約一覧を返す。
+// 送信や要約の途中で変えると AI へ渡した内容と食い違うため、処理中の会話では受け付けない。
+func writeSummaryChange(w http.ResponseWriter, deps Deps, r *http.Request, change func(sessionID, summaryID string) (sessiondom.UnifiedSession, error)) {
+	sessionID := r.PathValue(pathParamSessionID)
+	if _, active := deps.Queue.ActiveBySessionID(sessionID); active {
+		apierror.Write(w, apierror.NewKey(http.StatusConflict, errKeyAlreadyProcessing))
+		return
+	}
+	session, err := change(sessionID, r.PathValue(pathParamSummaryID))
+	switch {
+	case errors.Is(err, sessiondom.ErrSummaryNotFound):
+		apierror.Write(w, apierror.NotFoundKey(err.Error()))
+	case errors.Is(err, sessiondom.ErrSummaryContentRequired):
+		apierror.Write(w, apierror.BadRequestKey(err.Error()))
+	case err != nil:
+		writeReadError(w, err)
+	default:
+		writeJSON(w, summariesResponse{Success: true, Summaries: summariesOf(session)})
+	}
+}
+
+// summariesOf は要約の一覧を返す。画面が無しと区別せず扱えるよう、無い場合も空の一覧にする。
+func summariesOf(session sessiondom.UnifiedSession) []sessiondom.Summary {
+	if session.Summaries == nil {
+		return []sessiondom.Summary{}
+	}
+	return session.Summaries
 }
 
 func parseModelType(value string) sessiondom.ModelType {
@@ -356,6 +427,10 @@ func writeReadError(w http.ResponseWriter, err error) {
 	}
 	if errors.Is(err, sessiondom.ErrMessageNotFound) {
 		apierror.Write(w, apierror.NotFoundKey(errKeyMessageNotFound))
+		return
+	}
+	if errors.Is(err, sessiondom.ErrUserMessageEmpty) {
+		apierror.Write(w, apierror.BadRequestKey(err.Error()))
 		return
 	}
 	apierror.Write(w, apierror.Internal(err))

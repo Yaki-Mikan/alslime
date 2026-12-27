@@ -71,7 +71,7 @@ When you get the image generation integration module, the JSON files of the incl
 > **Notes on text-to-speech**
 >
 > - Irodori-TTS-Server is an external tool that you need to set up and run yourself.
-> - A GPU is recommended. The amount of VRAM required depends on the model used. Quantized versions are available for environments with little VRAM. Check the models and quantized versions on the [Irodori-TTS-v4-Small distribution page](https://huggingface.co/Aratako/Irodori-TTS-v4-Small).
+> - A GPU is recommended. The amount of VRAM required depends on the model used. Quantized versions are available for environments with little VRAM. Check the model on the [Irodori-TTS-v5-Small distribution page](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) and the quantized versions on the [Irodori-TTS-v5-Small-Quantized distribution page](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-Quantized). The models of the previous generation, v4, can also be selected.
 > - Using it at the same time as image generation (ComfyUI) may cause out-of-memory errors, because both processes use VRAM.
 > - As an ethical constraint of the voice model, using it for unauthorized voice cloning, impersonation, or deepfakes is prohibited.
 

@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from '../lib/axios';
 import { subscribeConfigFilesChanged } from '../lib/configFilesChanged';
+import { subscribeTTSProviderChanged } from '../components/tts/ttsProvider';
 import type { CharacterTagInfo } from '../api/files';
 import {
     fetchMaterialImageStatus,
@@ -58,6 +59,8 @@ export const useMaterialStatus = (backendUrl: string, { imageGenEnabled, ttsEnab
     // 設定ファイルが増えた・消えた・書き換わったら（AI で作ったときなど）読み直す。
     // 素材づくりは一度開いたら隠すだけなので、読み直さないとページを読み直すまで一覧・検索に出ない
     useEffect(() => subscribeConfigFilesChanged(reload), [reload]);
+    // 声の割り当ては読み上げの種類ごとに持つので、種類が切り替わったら読み直す
+    useEffect(() => subscribeTTSProviderChanged(reload), [reload]);
 
     useEffect(() => {
         let alive = true;

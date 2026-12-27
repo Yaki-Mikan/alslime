@@ -69,16 +69,23 @@ export type ImageBackend = 'comfyui' | 'api';
 /** API サービスの ID */
 export type ApiServiceId = 'novelai';
 
-/** 参照画像の種別 */
-export type ReferenceImageKind = 'character' | 'style' | 'character&style';
+/** 参照画像の種別（costume は衣装を受け付けるモデルでだけ送られる） */
+export type ReferenceImageKind = 'character' | 'style' | 'character&style' | 'costume';
 
 export interface ReferenceImage {
     id: string;
     file: string;
     kind: ReferenceImageKind;
+    /** 0〜5。モデルの上限（referenceStrengthMax）を超えた分は上限として送られる */
     strength: number;
+    /** 0〜1。忠実度を使うモデルでだけ送られる */
     fidelity: number;
+    /** 「同じ衣装を優先」の反対（true なら衣装に寄せない）。キャラクター・キャラクター＋画風でだけ効く */
+    anyOutfit: boolean;
 }
+
+/** 参照画像 1 件の、画面で変えられる調整値 */
+export type ReferenceImageAdjustment = Partial<Pick<ReferenceImage, 'kind' | 'strength' | 'fidelity' | 'anyOutfit'>>;
 
 /** API サービス側の服装プリセット（LoRA を持たない） */
 export interface ApiServiceOutfit {
@@ -89,6 +96,7 @@ export interface ApiServiceOutfit {
 /** ユーザー（会話の相手）の容姿設定 */
 export interface UserAppearance {
     names?: string[];
+    gender?: ImageGender;
     characterPrompt: string;
     physicalFeatures: string;
     outfits?: ApiServiceOutfit[];
@@ -265,8 +273,12 @@ export interface CharacterImageGenConfig {
     apiService?: Record<string, CharacterApiServiceConfig>;
 }
 
+/** 人物の性別。空文字・未指定は未選択 */
+export type ImageGender = '' | 'girl' | 'boy' | 'other';
+
 /** キャラ 1 人分の API サービス側プロンプト設定（LoRA を持たない） */
 export interface CharacterApiServiceConfig {
+    gender?: ImageGender;
     characterPrompt: string;
     physicalFeatures: string;
     outfits: ApiServiceOutfit[];
@@ -815,6 +827,8 @@ export function getImageUrl(backendUrl: string, sessionId: string, filename: str
 // axios（認証インターセプタ経由）で blob を取得して表示する。
 // objectURL はモジュール内でキャッシュし、同一画像の再取得と URL リークを抑える。
 const imageObjectUrls = new Map<string, string>();
+// 会話ごとの、画像を手放した回数。取得中に手放されたかどうかを見分ける。
+const imageReleaseCounts = new Map<string, number>();
 
 export async function resolveAuthedImageUrl(
     backendUrl: string,
@@ -824,10 +838,25 @@ export async function resolveAuthedImageUrl(
     const url = getImageUrl(backendUrl, sessionId, filename);
     const cached = imageObjectUrls.get(url);
     if (cached) return cached;
+    const prefix = getImageUrl(backendUrl, sessionId, '');
+    const releaseCount = imageReleaseCounts.get(prefix);
     const res = await axios.get(url, { responseType: 'blob' });
+    if (imageReleaseCounts.get(prefix) !== releaseCount) throw new Error('image released');
+    // 同じ画像を同時に取得していたら、先に届いた方を使う（後の分で上書きすると手放せなくなる）。
+    const arrived = imageObjectUrls.get(url);
+    if (arrived) return arrived;
     const objectUrl = URL.createObjectURL(res.data);
     imageObjectUrls.set(url, objectUrl);
     return objectUrl;
+}
+
+// 会話の生成画像をメモリから手放す。取得中のものは、届いても控えに残さない。
+export function releaseSessionImages(backendUrl: string, sessionId: string): void {
+    const prefix = getImageUrl(backendUrl, sessionId, '');
+    imageReleaseCounts.set(prefix, (imageReleaseCounts.get(prefix) ?? 0) + 1);
+    for (const url of Array.from(imageObjectUrls.keys())) {
+        if (url.startsWith(prefix)) forgetAuthedUrl(url);
+    }
 }
 
 // ===== 画像生成 API サービス（NovelAI 等） =====
@@ -843,6 +872,16 @@ export interface NovelAIModelInfo {
     /** 日本語の効果音を絵に描けるか */
     supportsSoundEffects: boolean;
     supportsReference: boolean;
+    /** 参照画像の強さとして送れる上限 */
+    referenceStrengthMax: number;
+    /** 種別が衣装の参照画像を受け付けるか */
+    supportsReferenceCostume: boolean;
+    /** 参照画像の忠実度を使うか */
+    supportsReferenceFidelity: boolean;
+    /** このモデルで決まっているステップ数（無ければ生成プリセットの値で送る） */
+    fixedSteps?: number;
+    /** このモデルで決まっているサンプラー（無ければ生成プリセットの値で送る） */
+    fixedSampler?: string;
     supportsTransparent: boolean;
     supportsJapanese: boolean;
     supportsFurryMode: boolean;
@@ -989,6 +1028,12 @@ export async function deleteApiServicePreset(backendUrl: string, name: string, s
 
 export async function copyApiServicePreset(backendUrl: string, source: string, newName: string, service: ApiServiceId = 'novelai'): Promise<NovelAIPreset> {
     const res = await axios.post(`${backendUrl}/api/comfyui/api-service/presets/${encodeURIComponent(source)}/copy`, { name: newName }, apiServiceParams(service));
+    return res.data;
+}
+
+/** 名前を preset.name へ変え、中身も preset の内容にする。同じ名前が既にあれば 409 で断られる */
+export async function renameApiServicePreset(backendUrl: string, currentName: string, preset: NovelAIPreset, service: ApiServiceId = 'novelai'): Promise<NovelAIPreset> {
+    const res = await axios.post(`${backendUrl}/api/comfyui/api-service/presets/${encodeURIComponent(currentName)}/rename`, preset, apiServiceParams(service));
     return res.data;
 }
 

@@ -96,6 +96,7 @@ func announce(addr string) string { return addr }
 // buildHandler はルーティングを構築する。
 //
 // /api/* は API ルーターへ、それ以外は同梱フロントへフォールバックする。
+// 文字の応答は、いちばん外側でまとめて縮めて送る。
 func (s *Server) buildHandler() (http.Handler, error) {
 	mux := http.NewServeMux()
 
@@ -113,10 +114,10 @@ func (s *Server) buildHandler() (http.Handler, error) {
 	// 未設定ならローカル利用として従来どおり認証なし。
 	if s.cfg.FirebaseProjectID != "" {
 		logging.Info("firebase auth enabled (project: %s, allowed uids: %d)", s.cfg.FirebaseProjectID, len(s.cfg.AllowedUIDs))
-		return auth.New(s.cfg.FirebaseProjectID, s.cfg.AllowedUIDs).Wrap(mux), nil
+		return compressResponses(auth.New(s.cfg.FirebaseProjectID, s.cfg.AllowedUIDs).Wrap(mux)), nil
 	}
 
-	return mux, nil
+	return compressResponses(mux), nil
 }
 
 // Run はサーバーを起動し、ctx のキャンセルでグレースフルに停止する。

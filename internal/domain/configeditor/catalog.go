@@ -140,7 +140,7 @@ const (
 // comfyDirectives はタグ判定指示ファイル定義の正本（順序維持。一覧 API と
 // UI のプルダウンはこの順で表示される）。並びは自然文 → Danbooru、
 // それぞれ一人称 → 三人称の順で、自然文は各視点の直後に短縮版を置く。
-// ComfyUI 用の後に API サービス用（NovelAI 等）の同じ 6 形式を置く。
+// ComfyUI 用の後に API サービス用（NovelAI）の同じ 6 形式を、モデルの世代（v5・v4.5）ごとに置く。
 // ID は互換のため変更しない。
 var comfyDirectives = []ComfyDirective{
 	{ID: "natural", Label: "タグ判定指示（自然文形式・一人称視点）", File: config.ComfyUIDirectiveNaturalFile, Backend: ComfyDirectiveBackendComfyUI},
@@ -149,12 +149,18 @@ var comfyDirectives = []ComfyDirective{
 	{ID: "natural_third_short", Label: "タグ判定指示（自然文形式・三人称視点・短縮版）", File: config.ComfyUIDirectiveNaturalThirdShortFile, Backend: ComfyDirectiveBackendComfyUI},
 	{ID: "danbooru", Label: "タグ判定指示（Danbooru形式・一人称視点）", File: config.ComfyUIDirectiveDanbooruFile, Backend: ComfyDirectiveBackendComfyUI},
 	{ID: "danbooru_third", Label: "タグ判定指示（Danbooru形式・三人称視点）", File: config.ComfyUIDirectiveDanbooruThirdFile, Backend: ComfyDirectiveBackendComfyUI},
-	{ID: "api_natural", Label: "タグ判定指示（APIサービス・自然文形式・一人称視点）", File: config.ComfyUIDirectiveAPINaturalFile, Backend: ComfyDirectiveBackendAPI},
-	{ID: "api_natural_short", Label: "タグ判定指示（APIサービス・自然文形式・一人称視点・短縮版）", File: config.ComfyUIDirectiveAPINaturalShortFile, Backend: ComfyDirectiveBackendAPI},
-	{ID: "api_natural_third", Label: "タグ判定指示（APIサービス・自然文形式・三人称視点）", File: config.ComfyUIDirectiveAPINaturalThirdFile, Backend: ComfyDirectiveBackendAPI},
-	{ID: "api_natural_third_short", Label: "タグ判定指示（APIサービス・自然文形式・三人称視点・短縮版）", File: config.ComfyUIDirectiveAPINaturalThirdShortFile, Backend: ComfyDirectiveBackendAPI},
-	{ID: "api_danbooru", Label: "タグ判定指示（APIサービス・Danbooru形式・一人称視点）", File: config.ComfyUIDirectiveAPIDanbooruFile, Backend: ComfyDirectiveBackendAPI},
-	{ID: "api_danbooru_third", Label: "タグ判定指示（APIサービス・Danbooru形式・三人称視点）", File: config.ComfyUIDirectiveAPIDanbooruThirdFile, Backend: ComfyDirectiveBackendAPI},
+	{ID: "api_v5_natural", Label: "タグ判定指示（APIサービス v5用・自然文形式・一人称視点）", File: config.ComfyUIDirectiveAPIV5NaturalFile, Backend: ComfyDirectiveBackendAPI},
+	{ID: "api_v5_natural_short", Label: "タグ判定指示（APIサービス v5用・自然文形式・一人称視点・短縮版）", File: config.ComfyUIDirectiveAPIV5NaturalShortFile, Backend: ComfyDirectiveBackendAPI},
+	{ID: "api_v5_natural_third", Label: "タグ判定指示（APIサービス v5用・自然文形式・三人称視点）", File: config.ComfyUIDirectiveAPIV5NaturalThirdFile, Backend: ComfyDirectiveBackendAPI},
+	{ID: "api_v5_natural_third_short", Label: "タグ判定指示（APIサービス v5用・自然文形式・三人称視点・短縮版）", File: config.ComfyUIDirectiveAPIV5NaturalThirdShortFile, Backend: ComfyDirectiveBackendAPI},
+	{ID: "api_v5_danbooru", Label: "タグ判定指示（APIサービス v5用・Danbooru形式・一人称視点）", File: config.ComfyUIDirectiveAPIV5DanbooruFile, Backend: ComfyDirectiveBackendAPI},
+	{ID: "api_v5_danbooru_third", Label: "タグ判定指示（APIサービス v5用・Danbooru形式・三人称視点）", File: config.ComfyUIDirectiveAPIV5DanbooruThirdFile, Backend: ComfyDirectiveBackendAPI},
+	{ID: "api_v4_5_natural", Label: "タグ判定指示（APIサービス v4.5用・自然文形式・一人称視点）", File: config.ComfyUIDirectiveAPIV45NaturalFile, Backend: ComfyDirectiveBackendAPI},
+	{ID: "api_v4_5_natural_short", Label: "タグ判定指示（APIサービス v4.5用・自然文形式・一人称視点・短縮版）", File: config.ComfyUIDirectiveAPIV45NaturalShortFile, Backend: ComfyDirectiveBackendAPI},
+	{ID: "api_v4_5_natural_third", Label: "タグ判定指示（APIサービス v4.5用・自然文形式・三人称視点）", File: config.ComfyUIDirectiveAPIV45NaturalThirdFile, Backend: ComfyDirectiveBackendAPI},
+	{ID: "api_v4_5_natural_third_short", Label: "タグ判定指示（APIサービス v4.5用・自然文形式・三人称視点・短縮版）", File: config.ComfyUIDirectiveAPIV45NaturalThirdShortFile, Backend: ComfyDirectiveBackendAPI},
+	{ID: "api_v4_5_danbooru", Label: "タグ判定指示（APIサービス v4.5用・Danbooru形式・一人称視点）", File: config.ComfyUIDirectiveAPIV45DanbooruFile, Backend: ComfyDirectiveBackendAPI},
+	{ID: "api_v4_5_danbooru_third", Label: "タグ判定指示（APIサービス v4.5用・Danbooru形式・三人称視点）", File: config.ComfyUIDirectiveAPIV45DanbooruThirdFile, Backend: ComfyDirectiveBackendAPI},
 }
 
 // ComfyDirectives は全定義を順序どおり返す（一覧 API 用）。

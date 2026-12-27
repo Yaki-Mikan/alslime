@@ -172,6 +172,8 @@ const (
 	// ファイルの固定名（AntigravityContextTempDir/<会話ID>/ に置く）。
 	// -p の指示文がこの名前で参照するため、焼き込み側と同じ値を使う。
 	AntigravityUserInputFileName = "user_input.md"
+	// AntigravityChatSuffixFile は会話送信・再生成の指示末尾へ追記する編集用ファイル。
+	AntigravityChatSuffixFile = "roleplay/global/settings/antigravity-chat-suffix.md"
 	// AntigravityLogDir は Antigravity CLI 実行ログの保存先。
 	AntigravityLogDir = RuntimeTempDir + "/antigravity_logs"
 	// ClaudeSystemPromptTempDir は Claude へ引数長回避でシステムプロンプトを
@@ -200,6 +202,8 @@ const (
 	// AppCacheDir は配布版が管理するキャッシュ保存先。
 	// 外部 CLI の認証情報・履歴・OS ホーム配下のキャッシュは対象外にし、削除 API もここだけを触る。
 	AppCacheDir = "roleplay/cache"
+	// SessionListIndexFile は会話一覧の控え。会話ファイルから作り直せるためキャッシュに置く。
+	SessionListIndexFile = AppCacheDir + "/session_list.json"
 	// AppBackupDir は配布版が作成するバックアップ保存先。
 	// restore は別フェーズ。初期実装ではここに zip を作成し、認証情報や cache は含めない。
 	AppBackupDir = "roleplay/backups"
@@ -210,7 +214,7 @@ const (
 	// 利用者がローカルの認証ファイルをここへ置くと、OS デフォルトより優先して探索する。
 	// 秘匿情報のため cache 削除・backup・全文走査の対象から必ず除外する（安全要件§8-2）。
 	AuthDir = "roleplay/auth"
-	// TTSDir は音声読み上げ（Irodori-TTS連携）設定のルート。
+	// TTSDir は音声読み上げ（TTS連携）設定のルート。
 	TTSDir = "roleplay/global/TTS"
 	// TTSConfigFile は TTS 接続・読み上げ設定の正本。
 	TTSConfigFile = TTSDir + "/tts_config.json"
@@ -222,6 +226,9 @@ const (
 	// ImageAnalysisDir は画像生成の AI 分析結果の保持先（配下にセッションID別の JSON）。
 	// 読み書きは画像生成側、セッション削除時の連動削除は公開側が行うため、両方がここを参照する。
 	ImageAnalysisDir = "roleplay/history/image_analysis"
+	// ImageCastDir は画像生成のプロンプトの中での人物の呼び方の保存先（配下にセッションID別の JSON）。
+	// 読み書きと連動削除の分担は ImageAnalysisDir と同じ。
+	ImageCastDir = "roleplay/history/image_cast"
 	// TTSModelsDir は Latent 変換用モデルの配置ディレクトリ（companion pack で配布）。
 	TTSModelsDir = TTSDir + "/models"
 	// TTSLatentModelFile は DACVAE エンコーダの ONNX モデル。
@@ -232,6 +239,12 @@ const (
 	// TTSEmojiStyleGuideFile は Irodori-TTS 用文体指示の絵文字説明ファイル
 	// （companion pack で配布。対応絵文字一覧の正本を兼ねる）。
 	TTSEmojiStyleGuideFile = TTSDir + "/emoji_style_guide.md"
+	// TTSTagStyleGuideFile は Irodori-TTS v5 用文体指示のタグ説明ファイル
+	// （companion pack で配布。範囲を囲むタグの一覧の正本を兼ねる）。
+	TTSTagStyleGuideFile = TTSDir + "/irodori_v5_tag_style_guide.md"
+	// TTSFishStyleGuideFile は Fish Audio Drama 3 用文体指示の説明ファイル
+	// （companion pack で配布。自前のサーバーと API のどちらでも同じファイルを使う）。
+	TTSFishStyleGuideFile = TTSDir + "/fish_drama3_style_guide.md"
 	// TTSLatentTmpDir は Latent 変換の一時ファイル置き場。
 	TTSLatentTmpDir = "tmp/tts-latent"
 	// TTSIrodoriServerDir は画面から取得した Irodori-TTS 本体（AlSlime 用フォーク）の
@@ -284,6 +297,20 @@ const (
 	ComfyUIDirectiveAPINaturalThirdFile      = ComfyUIDir + "/image_gen_directive_api_natural_language_third_person.md"
 	ComfyUIDirectiveAPINaturalShortFile      = ComfyUIDir + "/image_gen_directive_api_natural_language_short.md"
 	ComfyUIDirectiveAPINaturalThirdShortFile = ComfyUIDir + "/image_gen_directive_api_natural_language_third_person_short.md"
+	// API サービス用の指示ファイルの、NovelAI のモデルの世代（V5・V4.5）ごとの正本。
+	// 上の世代を分けない 6 つは、利用者が書き足した内容を残すために置いてあるだけで、判定には使わない。
+	ComfyUIDirectiveAPIV5NaturalFile            = ComfyUIDir + "/image_gen_directive_api_v5_natural_language.md"
+	ComfyUIDirectiveAPIV5NaturalShortFile       = ComfyUIDir + "/image_gen_directive_api_v5_natural_language_short.md"
+	ComfyUIDirectiveAPIV5NaturalThirdFile       = ComfyUIDir + "/image_gen_directive_api_v5_natural_language_third_person.md"
+	ComfyUIDirectiveAPIV5NaturalThirdShortFile  = ComfyUIDir + "/image_gen_directive_api_v5_natural_language_third_person_short.md"
+	ComfyUIDirectiveAPIV5DanbooruFile           = ComfyUIDir + "/image_gen_directive_api_v5_danbooru_only.md"
+	ComfyUIDirectiveAPIV5DanbooruThirdFile      = ComfyUIDir + "/image_gen_directive_api_v5_danbooru_third_person.md"
+	ComfyUIDirectiveAPIV45NaturalFile           = ComfyUIDir + "/image_gen_directive_api_v4_5_natural_language.md"
+	ComfyUIDirectiveAPIV45NaturalShortFile      = ComfyUIDir + "/image_gen_directive_api_v4_5_natural_language_short.md"
+	ComfyUIDirectiveAPIV45NaturalThirdFile      = ComfyUIDir + "/image_gen_directive_api_v4_5_natural_language_third_person.md"
+	ComfyUIDirectiveAPIV45NaturalThirdShortFile = ComfyUIDir + "/image_gen_directive_api_v4_5_natural_language_third_person_short.md"
+	ComfyUIDirectiveAPIV45DanbooruFile          = ComfyUIDir + "/image_gen_directive_api_v4_5_danbooru_only.md"
+	ComfyUIDirectiveAPIV45DanbooruThirdFile     = ComfyUIDir + "/image_gen_directive_api_v4_5_danbooru_third_person.md"
 	// ComfyUIDebugDir は ComfyUI 連携のデバッグ出力ルート。
 	ComfyUIDebugDir = ComfyUIDir + "/debug"
 	// ComfyUITagJudgeResponsesDir はタグ判定AIの応答ログ格納先。
@@ -367,6 +394,9 @@ const (
 	// 接続先の秘密情報（secrets.json）とは別ファイルにして、書込元を一つに保つ
 	//（内蔵モードは本体、サイドカーモードは画像生成モジュールだけが書く）。
 	ImageAPISecretsFile = AuthDir + "/image_api_secrets.json"
+	// TTSSecretsFile は読み上げの接続先の API キーの置き場（AuthDir 相対・0600）。
+	// 書き込むのは読み上げのサービスだけにする。
+	TTSSecretsFile = AuthDir + "/tts_secrets.json"
 	// AuthWorkspaceGeminiFile は配置運用時の Gemini 認証ファイル（AuthDir 相対）。
 	AuthWorkspaceGeminiFile = AuthDir + "/gemini/oauth_creds.json"
 	// AuthWorkspaceClaudeFile は配置運用時の Claude 認証ファイル（AuthDir 相対）。

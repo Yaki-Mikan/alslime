@@ -17,6 +17,7 @@ import { getParameterSchema } from '../api/parameters';
 import { getRelationshipOptions } from '../api/ssrp';
 import type { RelationshipOption } from '../api/ssrp';
 import { resolveMessage, type I18NCatalog } from '../api/i18n';
+import { showAlert } from './AppDialogHost';
 import { CHARACTER_STATUS_I18N_KEYS, CHARACTER_STATUS_TEXT_FALLBACK_JA, CHAT_VIEW_I18N_KEYS, CHAT_VIEW_TEXT_FALLBACK_JA, COMMON_I18N_KEYS, COMMON_TEXT_FALLBACK_JA } from '../constants/i18n';
 
 // 相関関係型
@@ -213,7 +214,7 @@ export const CharacterStatusPanel: React.FC<CharacterStatusPanelProps> = ({
             setEditingDetail(null);
         } catch (error) {
             console.error('[CharacterStatusPanel] Failed to save:', error);
-            alert(t(CHARACTER_STATUS_I18N_KEYS.saveFailed));
+            void showAlert(t(CHARACTER_STATUS_I18N_KEYS.saveFailed));
         } finally {
             setIsLoading(false);
         }

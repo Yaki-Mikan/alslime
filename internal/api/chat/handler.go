@@ -1,7 +1,7 @@
-// Package chat は chat / regenerate / status / abort の入口を提供する。
+// Package chat は chat / regenerate / summarize / status の入口を提供する。
 //
 // Phase 9 初期段階では、外部 CLI の実行本体はまだ扱わない。
-// ここでは Queue へジョブを投入し、status / abort の API 契約を固める。
+// ここでは Queue へジョブを投入し、status の API 契約を固める。
 package chat
 
 import (
@@ -34,7 +34,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 	mux.HandleFunc(http.MethodPost+" "+config.APIPrefix+routeSubmit, handleSubmit(deps))
 	mux.HandleFunc(http.MethodGet+" "+config.APIPrefix+routeStatus, handleStatus(deps))
 	mux.HandleFunc(http.MethodPost+" "+config.APIPrefix+routeRegenerate, handleRegenerate(deps))
-	mux.HandleFunc(http.MethodPost+" "+config.APIPrefix+routeAbort, handleAbort(deps))
+	mux.HandleFunc(http.MethodPost+" "+config.APIPrefix+routeSummarize, handleSummarize(deps))
 }
 
 type submitRequest struct {
@@ -67,6 +67,14 @@ type regenerateRequest struct {
 	MuseEffort                string   `json:"museEffort,omitempty"`
 	ResponseTimeoutMinutes    int      `json:"responseTimeoutMinutes,omitempty"`
 	EnableResponseBackup      bool     `json:"enableResponseBackup,omitempty"`
+}
+
+type summarizeRequest struct {
+	SessionID              string `json:"sessionId"`
+	Model                  string `json:"model"`
+	ClaudeEffort           string `json:"claudeEffort,omitempty"`
+	AntigravityThinking    string `json:"antigravityThinking,omitempty"`
+	ResponseTimeoutMinutes int    `json:"responseTimeoutMinutes,omitempty"`
 }
 
 type submitResponse struct {
@@ -200,6 +208,45 @@ func handleRegenerate(deps Deps) http.HandlerFunc {
 	}
 }
 
+// handleSummarize は会話の要約ジョブを投入する。要約は会話へ保存されるため、
+// 画面は完了後に履歴を読み直して受け取る。
+func handleSummarize(deps Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req summarizeRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			apierror.Write(w, apierror.BadRequestKey(errKeyInvalidJSONBody))
+			return
+		}
+		if strings.TrimSpace(req.SessionID) == "" {
+			apierror.Write(w, apierror.BadRequestKey(errKeySessionIDRequired))
+			return
+		}
+		added := deps.Queue.Add(jobsvc.Spec{
+			Type:      jobsvc.TypeSummarize,
+			Kind:      jobKind(deps, req.SessionID, req.Model, models.KindAntigravity),
+			Label:     labelKeySummarize,
+			SessionID: req.SessionID,
+			Model:     req.Model,
+			Payload: chatjobs.Payload{
+				SessionID:              req.SessionID,
+				Model:                  req.Model,
+				ClaudeEffort:           req.ClaudeEffort,
+				AntigravityThinking:    req.AntigravityThinking,
+				ResponseTimeoutMinutes: req.ResponseTimeoutMinutes,
+			},
+		})
+		if added.MaintenanceRejected {
+			apierror.Write(w, apierror.NewKey(http.StatusConflict, i18n.KeyErrorUpdateMaintenance))
+			return
+		}
+		if added.Duplicate {
+			writeDuplicate(w, added.ExistingJobID)
+			return
+		}
+		writeJSON(w, submitResponse{JobID: added.JobID, Status: string(jobsvc.StatusPending)})
+	}
+}
+
 func handleStatus(deps Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		jobID := r.PathValue(pathParamJobID)
@@ -272,17 +319,6 @@ func imageAttachmentFromResult(raw string) any {
 		return nil
 	}
 	return value
-}
-
-func handleAbort(deps Deps) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		count := deps.Queue.CancelProcessing()
-		if count > 0 {
-			writeJSON(w, abortResponse{Success: true, Message: msgKeyProcessAborted, MessageKey: msgKeyProcessAborted, Count: count})
-			return
-		}
-		writeJSON(w, abortResponse{Success: false, Message: msgKeyNoActiveProcess, MessageKey: msgKeyNoActiveProcess})
-	}
 }
 
 // jobKind はジョブの実行枠とキュー表示に使う種別を決める。

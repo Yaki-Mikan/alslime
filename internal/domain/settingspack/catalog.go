@@ -194,6 +194,13 @@ func kinds() []Kind {
 				config.ComfyUIDirectiveAPIDanbooruFile, config.ComfyUIDirectiveAPINaturalFile,
 				config.ComfyUIDirectiveAPIDanbooruThirdFile, config.ComfyUIDirectiveAPINaturalThirdFile,
 				config.ComfyUIDirectiveAPINaturalShortFile, config.ComfyUIDirectiveAPINaturalThirdShortFile,
+				// 同じ 6 形式の、モデルの世代（v5・v4.5）ごとの指示ファイル。
+				config.ComfyUIDirectiveAPIV5DanbooruFile, config.ComfyUIDirectiveAPIV5NaturalFile,
+				config.ComfyUIDirectiveAPIV5DanbooruThirdFile, config.ComfyUIDirectiveAPIV5NaturalThirdFile,
+				config.ComfyUIDirectiveAPIV5NaturalShortFile, config.ComfyUIDirectiveAPIV5NaturalThirdShortFile,
+				config.ComfyUIDirectiveAPIV45DanbooruFile, config.ComfyUIDirectiveAPIV45NaturalFile,
+				config.ComfyUIDirectiveAPIV45DanbooruThirdFile, config.ComfyUIDirectiveAPIV45NaturalThirdFile,
+				config.ComfyUIDirectiveAPIV45NaturalShortFile, config.ComfyUIDirectiveAPIV45NaturalThirdShortFile,
 			},
 		},
 		Kind{ID: "comfyProfiles", Label: "生成プロファイル", Class: ClassImageGen, Roots: []string{config.ComfyUIProfileDir}},
@@ -203,7 +210,7 @@ func kinds() []Kind {
 		// TTS 付属ファイル（絵文字説明・Latent変換モデル・セットアップ案内。
 		// companion pack の配布対象。設計05の3章）。接続設定 tts_config.json は
 		// 環境依存のため envFiles 側で除外される。
-		Kind{ID: "tts", Label: "音声読み上げ（Irodori-TTS）付属ファイル", Class: ClassConfig, Roots: []string{config.TTSDir}},
+		Kind{ID: "tts", Label: "音声読み上げ付属ファイル", Class: ClassConfig, Roots: []string{config.TTSDir}},
 	)
 	return out
 }

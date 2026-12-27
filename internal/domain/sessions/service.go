@@ -43,6 +43,8 @@ var (
 	ErrInvalidUnifiedSession = errors.New(i18n.KeyErrorInvalidUnifiedSession)
 	// ErrMessageNotFound は履歴更新対象の messageId が存在しない場合のエラー。
 	ErrMessageNotFound = errors.New(i18n.KeyErrorMessageNotFound)
+	// ErrUserMessageEmpty は自分の発言を空にしようとした場合のエラー。
+	ErrUserMessageEmpty = errors.New(i18n.KeyErrorUserMessageEmpty)
 )
 
 // Message はフロントへ返す履歴メッセージ。
@@ -101,8 +103,14 @@ type UnifiedSession struct {
 	Bindings       Bindings       `json:"bindings"`
 	ContextEntries []any          `json:"contextEntries"`
 	Messages       []Message      `json:"messages"`
-	Generation     any            `json:"generation,omitempty"`
-	ImportState    any            `json:"importState,omitempty"`
+	// Summaries は会話の要約（古い順）。使うのは ActiveSummary が返す 1 件だけ。
+	Summaries []Summary `json:"summaries,omitempty"`
+	// RebuildNative は、送信のたびにネイティブ履歴を作り直す会話の印。
+	// 要約するとネイティブ履歴が全文と食い違うため、一度でも要約したら立てたままにする
+	//（取り消した後も、要約済みのネイティブ履歴を全文で作り直す必要がある）。
+	RebuildNative bool `json:"rebuildNative,omitempty"`
+	Generation    any  `json:"generation,omitempty"`
+	ImportState   any  `json:"importState,omitempty"`
 }
 
 // sessionMeta は一覧・ネイティブID収集用の軽量デコード先。
@@ -173,6 +181,12 @@ type Service struct {
 	legacyMu      sync.Mutex
 	legacyChecked bool
 	legacyStamp   time.Time
+	// listMu / listIndex は一覧の控え（会話ファイルの名前 → 一覧の要素）。
+	// nil は控えのファイルをまだ読んでいない状態。
+	listMu    sync.Mutex
+	listIndex map[string]listIndexEntry
+	// onListRead は一覧のために会話ファイルの本文を読むたびに呼ぶ（テスト用。通常は nil）。
+	onListRead func(name string)
 	// defaultTitle は題が空のときに補う題を返す（表示言語の辞書で引く）。nil なら日本語既定。
 	defaultTitle func() string
 }
@@ -218,38 +232,7 @@ func (s *Service) List() ([]ListItem, error) {
 		return nil, err
 	}
 
-	items := make([]ListItem, 0, len(entries))
-	for _, entry := range entries {
-		// jsonstore の一時ファイルは ".tmp-*.json"（接頭辞 .tmp-）。
-		// クラッシュで残った一時ファイルをセッションとして列挙しない。
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || strings.HasPrefix(entry.Name(), ".tmp") {
-			continue
-		}
-		var session sessionMeta
-		if err := jsonstore.ReadJSON(filepath.Join(dir, entry.Name()), &session); err != nil {
-			continue
-		}
-		if !validSessionMeta(session) {
-			continue
-		}
-		ts := parseTimeMs(session.LastUpdated)
-		var ssrp ssrpMetaInfo
-		if len(session.SSRPSettings) > 0 {
-			// 抜粋のデコード失敗はツールチップ情報なしとして一覧表示を続行する。
-			_ = json.Unmarshal(session.SSRPSettings, &ssrp)
-		}
-		items = append(items, ListItem{
-			Index:      0,
-			Title:      session.Title,
-			ID:         session.SessionID,
-			Timestamp:  ts,
-			IsSSRP:     session.IsSSRP,
-			ModelType:  session.Bindings.ActiveModelType,
-			PresetName: strings.TrimSpace(ssrp.PresetName),
-			Characters: characterDisplayNames(ssrp.Characters),
-			Situations: fileDisplayNames(ssrp.Situations),
-		})
-	}
+	items := s.listItems(dir, entries)
 	sort.Slice(items, func(i, j int) bool { return items[i].Timestamp > items[j].Timestamp })
 	return items, nil
 }
@@ -308,23 +291,15 @@ func (s *Service) LiveNativeSessionIDs() (map[ModelType]map[string]struct{}, err
 			live[model][id] = struct{}{}
 		}
 	}
-	for _, entry := range entries {
-		// jsonstore の一時ファイルは ".tmp-*.json"（接頭辞 .tmp-）。
-		// クラッシュで残った一時ファイルをセッションとして列挙しない。
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || strings.HasPrefix(entry.Name(), ".tmp") {
+	// 一覧の控えを使い、前回から変わった会話だけを読む（控えは毎回ファイルの状態と見比べる）。
+	for _, entry := range s.syncListIndex(dir, entries) {
+		if !entry.Valid {
 			continue
 		}
-		var session sessionMeta
-		if err := jsonstore.ReadJSON(filepath.Join(dir, entry.Name()), &session); err != nil {
-			continue
-		}
-		if !validSessionMeta(session) {
-			continue
-		}
-		add(ModelGemini, session.Bindings.Gemini)
-		add(ModelClaude, session.Bindings.Claude)
-		add(ModelAntigravity, session.Bindings.Antigravity)
-		add(ModelMuse, session.Bindings.Muse)
+		add(ModelGemini, entry.Bindings.Gemini)
+		add(ModelClaude, entry.Bindings.Claude)
+		add(ModelAntigravity, entry.Bindings.Antigravity)
+		add(ModelMuse, entry.Bindings.Muse)
 	}
 	return live, nil
 }
@@ -442,6 +417,10 @@ func (s *Service) saveLocked(session UnifiedSession) error {
 // 同時にネイティブを掃除しないと残骸化する。掃除の実行は呼び出し側の責務とする
 // （ドメインの sessions はホーム配下のネイティブを直接触らない）。
 func (s *Service) Delete(sessionID string) (UnifiedSession, error) {
+	// 保存の途中（読んでから書くまでの間）に消すと、書き戻されて会話が復活するため、保存と直列にする。
+	lock := s.sessionLock(sessionID)
+	lock.Lock()
+	defer lock.Unlock()
 	session, err := s.Read(sessionID)
 	if err != nil {
 		return UnifiedSession{}, err
@@ -497,7 +476,12 @@ func (s *Service) UpdateTitle(sessionID, title string) (string, error) {
 // suppressConfirm が非 nil なら uiState.suppressSSRPApplyConfirm を更新する。
 // 確認抑制フラグを SSRPSettings に置かないのは、反映マージや IsSSRP 判定
 // （len(SSRPSettings) > 0）へ影響させないため。
+// どちらも nil なら今の内容を読むだけで、保存せず更新日時も動かさない。
 func (s *Service) ApplySSRPSettings(sessionID string, ssrpSettings map[string]any, suppressConfirm *bool) (UnifiedSession, error) {
+	if ssrpSettings == nil && suppressConfirm == nil {
+		// 同じ会話への書き込みが終わるのを待ってから読む。
+		return s.ReadReconciled(sessionID, func(*UnifiedSession) bool { return false })
+	}
 	return s.Update(sessionID, func(session *UnifiedSession) error {
 		if ssrpSettings != nil {
 			if session.SSRPSettings == nil {
@@ -523,6 +507,9 @@ func (s *Service) UpdateMessageContent(sessionID, messageID, content string) err
 	_, err := s.Update(sessionID, func(session *UnifiedSession) error {
 		for i := range session.Messages {
 			if session.Messages[i].ID == messageID {
+				if session.Messages[i].Role == "user" && strings.TrimSpace(content) == "" {
+					return ErrUserMessageEmpty
+				}
 				session.Messages[i].Content = content
 				return nil
 			}

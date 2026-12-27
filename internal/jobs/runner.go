@@ -35,6 +35,8 @@ const (
 	// TypeAppearancePrompt はキャラクター容姿プロンプト作成（設定ファイル本文から
 	// 容姿タグを AI に書かせる。1 キャラ 1 ジョブ）。
 	TypeAppearancePrompt Type = "appearance-prompt"
+	// TypeSummarize は会話の要約（最新の 1 往復より前を 1 つの文章にまとめる）。
+	TypeSummarize Type = "summarize"
 )
 
 // Status はジョブの状態。
@@ -64,6 +66,8 @@ type Spec struct {
 	// Model は表示用のモデルID。投入時点で Job 本体へ確定させる
 	// （終端時に Payload を解放しても表示が保てるように）。
 	Model string
+	// ThinkingLevel は投入時の思考レベル。空はCLI既定。
+	ThinkingLevel string
 	// Payload は Runner が実行に使う任意データ（メッセージ・SSRP 設定等）。
 	// API レスポンスには出さない（DTO で除外する）。Phase 8 の fake Runner では未使用でよい。
 	Payload any

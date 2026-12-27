@@ -9,6 +9,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import axios from '../lib/axios';
+import type { ConversationSummary } from '../api/summary';
 import { CHAT_VIEW_I18N_KEYS, CHAT_VIEW_TEXT_FALLBACK_JA } from '../constants/i18n';
 import { resolveMessage, type I18NCatalog } from '../api/i18n';
 import type { ModelProvider } from '../constants/providers';
@@ -44,7 +45,7 @@ export interface Session {
 interface UseSessionProps {
     backendUrl: string;
     onSessionChange?: (sessionId: string | null, title: string) => void;
-    onHistoryLoaded?: (history: any[]) => void;
+    onHistoryLoaded?: (history: any[], summaries: ConversationSummary[]) => void;
     // UI辞書。新規セッションタイトル等のローカル文言を表示言語へ解決する（04調査 低#6）。
     catalog?: I18NCatalog | null;
 }
@@ -52,6 +53,10 @@ interface UseSessionProps {
 export const useSession = ({ backendUrl, onSessionChange, onHistoryLoaded, catalog }: UseSessionProps) => {
     const uiText = (key: string) => resolveMessage(catalog ?? null, key, CHAT_VIEW_TEXT_FALLBACK_JA[key] || key);
     const [sessions, setSessions] = useState<Session[]>([]);
+    // 一覧を一度でも取り終えたか（失敗を含む）。偽の間は「履歴がありません」を出さない
+    const [sessionsLoaded, setSessionsLoaded] = useState(false);
+    // 一覧の取得の通し番号。最後の取得より前の結果や、削除より前の結果で一覧を上書きしない
+    const sessionsRequestRef = useRef(0);
     const [isSessionModalOpen, setIsSessionModalOpen] = useState(false);
     const [currentSessionTitle, setCurrentSessionTitle] = useState<string>(CHAT_VIEW_TEXT_FALLBACK_JA[CHAT_VIEW_I18N_KEYS.newSessionTitle]);
     const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
@@ -80,16 +85,19 @@ export const useSession = ({ backendUrl, onSessionChange, onHistoryLoaded, catal
 
     // セッション一覧を取得（state 更新に加え、取得結果を戻り値でも返す。失敗時は空配列）
     const fetchSessions = async (): Promise<Session[]> => {
+        const request = ++sessionsRequestRef.current;
         try {
             console.log('[useSession] Fetching sessions...');
             const res = await axios.get(`${backendUrl}/api/sessions`);
             console.log('[useSession] Received sessions:', res.data.sessions?.length || 0);
             if (res.data.sessions) {
-                setSessions(res.data.sessions);
+                if (sessionsRequestRef.current === request) setSessions(res.data.sessions);
                 return res.data.sessions as Session[];
             }
         } catch (error) {
             console.error('Failed to fetch sessions', error);
+        } finally {
+            setSessionsLoaded(true);
         }
         return [];
     };
@@ -105,7 +113,7 @@ export const useSession = ({ backendUrl, onSessionChange, onHistoryLoaded, catal
             setCurrentSessionId(null);
 
             if (onSessionChange) onSessionChange(null, newTitle);
-            if (onHistoryLoaded) onHistoryLoaded([]);
+            if (onHistoryLoaded) onHistoryLoaded([], []);
         } catch (error) {
             console.error('Failed to start new session', error);
         } finally {
@@ -133,10 +141,10 @@ export const useSession = ({ backendUrl, onSessionChange, onHistoryLoaded, catal
             // 履歴があればセット
             if (res.data.history && Array.isArray(res.data.history)) {
                 console.log('[Frontend] History items found:', res.data.history.length);
-                if (onHistoryLoaded) onHistoryLoaded(res.data.history);
+                if (onHistoryLoaded) onHistoryLoaded(res.data.history, res.data.summaries ?? []);
             } else {
                 console.log('[Frontend] No history found in response');
-                if (onHistoryLoaded) onHistoryLoaded([]);
+                if (onHistoryLoaded) onHistoryLoaded([], []);
             }
 
             setIsSessionModalOpen(false);
@@ -148,7 +156,8 @@ export const useSession = ({ backendUrl, onSessionChange, onHistoryLoaded, catal
                 isSSRP: res.data.isSSRP,
                 modelType: res.data.modelType || null,
                 lastModel: res.data.lastModel || null,
-                activeJobId: res.data.activeJobId || null
+                activeJobId: res.data.activeJobId || null,
+                activeJobType: res.data.activeJobType || null
             };
         } catch (error) {
             console.error('Failed to resume session', error);
@@ -168,6 +177,7 @@ export const useSession = ({ backendUrl, onSessionChange, onHistoryLoaded, catal
         try {
             const res = await axios.delete(`${backendUrl}/api/session/${sessionId}`);
             if (res.data.success) {
+                sessionsRequestRef.current++;
                 setSessions(prev => prev.filter(s => s.id !== sessionId));
                 return true;
             }
@@ -197,6 +207,7 @@ export const useSession = ({ backendUrl, onSessionChange, onHistoryLoaded, catal
         });
         if (deletedIds.length > 0) {
             const deleted = new Set(deletedIds);
+            sessionsRequestRef.current++;
             setSessions(prev => prev.filter(s => !deleted.has(s.id)));
         }
         return { deletedIds, failedCount };
@@ -208,6 +219,7 @@ export const useSession = ({ backendUrl, onSessionChange, onHistoryLoaded, catal
             const res = await axios.post(`${backendUrl}/api/session/${sessionId}/title`, { title });
             if (res.data.success) {
                 setCurrentSessionTitle(title);
+                setSessions(prev => prev.map(s => (s.id === sessionId ? { ...s, title } : s)));
                 return true;
             }
             return false;
@@ -219,6 +231,7 @@ export const useSession = ({ backendUrl, onSessionChange, onHistoryLoaded, catal
 
     return {
         sessions,
+        sessionsLoaded,
         isSessionModalOpen,
         setIsSessionModalOpen,
         currentSessionTitle,

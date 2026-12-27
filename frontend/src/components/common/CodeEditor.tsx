@@ -14,6 +14,8 @@ interface CodeEditorProps {
     onSave?: () => void;
     uiCatalog?: I18NCatalog | null;
     className?: string;
+    /** 本文を変えられないようにする（選択・コピー・検索はできる） */
+    readOnly?: boolean;
 }
 
 // 検索パネルの文言を辞書から組み立てる。CodeMirror 側のキーは固定の原文なので、ここで翻訳へ対応付ける。
@@ -119,7 +121,7 @@ const isDarkMode = () => document.documentElement.dataset.mode !== 'light';
  * 設定ファイル・テンプレート用の本文エディタ。
  * Ctrl+F で検索、Ctrl+H で置換のパネルを右上に表示し、一致箇所をすべて強調する。
  */
-export const CodeEditor: React.FC<CodeEditorProps> = ({ value, onChange, placeholder, onSave, uiCatalog, className }) => {
+export const CodeEditor: React.FC<CodeEditorProps> = ({ value, onChange, placeholder, onSave, uiCatalog, className, readOnly = false }) => {
     const hostRef = useRef<HTMLDivElement>(null);
     const viewRef = useRef<EditorView | null>(null);
     const onChangeRef = useRef(onChange);
@@ -128,6 +130,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({ value, onChange, placeho
     const placeholderCompartment = useRef(new Compartment());
     const phrasesCompartment = useRef(new Compartment());
     const modeCompartment = useRef(new Compartment());
+    const readOnlyCompartment = useRef(new Compartment());
     // 外から本文を差し替えている最中（読み込みなど）。書き換えとして知らせない
     const applyingExternalRef = useRef(false);
     onChangeRef.current = onChange;
@@ -157,6 +160,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({ value, onChange, placeho
                     indentWithTab,
                     ...defaultKeymap,
                 ]),
+                readOnlyCompartment.current.of(EditorState.readOnly.of(readOnly)),
                 editorTheme,
                 modeCompartment.current.of(modeTheme(isDarkMode())),
                 EditorView.updateListener.of(update => {
@@ -198,6 +202,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({ value, onChange, placeho
     useEffect(() => {
         viewRef.current?.dispatch({ effects: placeholderCompartment.current.reconfigure(placeholder ? placeholderExt(placeholder) : []) });
     }, [placeholder]);
+
+    useEffect(() => {
+        viewRef.current?.dispatch({ effects: readOnlyCompartment.current.reconfigure(EditorState.readOnly.of(readOnly)) });
+    }, [readOnly]);
 
     useEffect(() => {
         viewRef.current?.dispatch({ effects: phrasesCompartment.current.reconfigure(EditorState.phrases.of(buildPhrases(uiCatalog))) });

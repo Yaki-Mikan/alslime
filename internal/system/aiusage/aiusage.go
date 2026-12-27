@@ -283,8 +283,8 @@ func museWindow(window Window, usedPercent float64, resetsAtMs int64) WindowUsag
 func usageArgs(provider Provider) []string {
 	args := []string{"-p", "/usage", "--output-format", "json"}
 	if provider == ProviderClaude {
-		// 会話を残さない。
-		args = append(args, "--no-session-persistence")
+		// 会話を残さない。残量は途中経過の側に入るため、利用者の設定に関わらず詳細表示で受け取る。
+		args = append(args, "--no-session-persistence", "--verbose")
 	}
 	return args
 }

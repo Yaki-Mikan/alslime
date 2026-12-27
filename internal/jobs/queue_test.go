@@ -216,20 +216,27 @@ func TestActiveBySessionID_実行中ジョブを返す(t *testing.T) {
 	waitStatus(t, q, a.JobID, StatusCompleted)
 }
 
-func TestCancelProcessing_処理中だけ中止する(t *testing.T) {
+func TestCancel_チャットだけを止め画像生成と読み上げは続く(t *testing.T) {
 	f := newFakeRunner()
 	q := newQueue(f)
 
-	a := q.Add(Spec{Type: TypeChat, Kind: models.KindGemini, SessionID: "a"})
-	<-f.started
-	b := q.Add(Spec{Type: TypeChat, Kind: models.KindClaude, SessionID: "b"})
-
-	if count := q.CancelProcessing(); count != 1 {
-		t.Fatalf("processing 1件だけ中止するはず: %d", count)
+	chat := q.Add(Spec{Type: TypeChat, Kind: models.KindGemini, SessionID: "s1"})
+	image := q.Add(Spec{Type: TypeImageRender, Kind: models.KindComfyUI, SessionID: "s1", DedupeKey: "image"})
+	tts := q.Add(Spec{Type: TypeTTS, Kind: models.KindTTS, SessionID: "s1", DedupeKey: "tts"})
+	for range 3 {
+		<-f.started
 	}
-	waitStatus(t, q, a.JobID, StatusCanceled)
-	if jb, ok := q.Get(b.JobID); !ok || jb.Status == StatusCanceled {
-		t.Fatalf("pending は abort で消さず canceled にもしないはず: ok=%v status=%s", ok, jb.Status)
+
+	if !q.Cancel(chat.JobID) {
+		t.Fatal("チャットを止められるはず")
+	}
+	waitStatus(t, q, chat.JobID, StatusCanceled)
+	for _, id := range []string{image.JobID, tts.JobID} {
+		if job, ok := q.Get(id); !ok || job.Status != StatusProcessing {
+			t.Fatalf("チャット以外は続くはず: ok=%v status=%s", ok, job.Status)
+		}
+		f.complete(id, "")
+		waitStatus(t, q, id, StatusCompleted)
 	}
 }
 

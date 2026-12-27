@@ -10,9 +10,12 @@ import {
 import type { Session } from '../../hooks/useSession';
 import { matchesHistoryQuery } from './historySearch';
 import { Button, IconButton, Modal, cn } from '../ui';
+import { showAlert } from '../AppDialogHost';
 
 interface HistoryViewProps {
     sessions: Session[];
+    /** 一覧を一度でも取り終えたか。偽の間は「履歴がありません」を出さない */
+    sessionsLoaded: boolean;
     currentSessionId: string | null;
     uiCatalog: I18NCatalog | null;
     onResume: (session: Session) => void;
@@ -52,6 +55,7 @@ const isThisMonth = (timestamp: number | undefined, now: Date) => {
 /** 履歴の画面。探す・月で分ける・再開・削除・まとめて削除。 */
 export const HistoryView: React.FC<HistoryViewProps> = ({
     sessions,
+    sessionsLoaded,
     currentSessionId,
     uiCatalog,
     onResume,
@@ -98,7 +102,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         const target = deleteTarget;
         setDeleteTarget(null);
         if (!await deleteSession(target.id)) {
-            window.alert(t(CHAT_VIEW_I18N_KEYS.deleteSessionFailed));
+            void showAlert(t(CHAT_VIEW_I18N_KEYS.deleteSessionFailed));
             return;
         }
         if (currentSessionId === target.id) await onCurrentDeleted();
@@ -115,7 +119,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             deletedIds.forEach(id => next.delete(id));
             return next;
         });
-        if (failedCount > 0) window.alert(t(CHAT_VIEW_I18N_KEYS.deleteSessionFailed));
+        if (failedCount > 0) void showAlert(t(CHAT_VIEW_I18N_KEYS.deleteSessionFailed));
         if (currentSessionId && deletedIds.includes(currentSessionId)) await onCurrentDeleted();
     };
 
@@ -148,7 +152,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         />
                     </label>
 
-                    {sessions.length === 0 ? (
+                    {sessions.length === 0 ? sessionsLoaded && (
                         <p className="py-12 text-center text-sm text-fg-muted">{t(CHAT_VIEW_I18N_KEYS.noSessionHistory)}</p>
                     ) : groups.length === 0 ? (
                         <p className="py-12 text-center text-sm text-fg-muted">{t(CHAT_VIEW_I18N_KEYS.historyNoMatch)}</p>

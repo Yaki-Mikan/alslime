@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Save, Trash2, Plus, FilePlus, BookTemplate, RotateCcw, Upload, Download, Star, MoreHorizontal, List, FileText, ChevronDown, ChevronRight, Rows3 } from 'lucide-react';
+import { Save, Trash2, Plus, FilePlus, BookTemplate, RotateCcw, Upload, Download, Star, MoreHorizontal, List, FileText, ChevronDown, ChevronRight, Rows3, Loader2 } from 'lucide-react';
 import { CodeEditor } from '../common/CodeEditor';
 import { Button, Chip, IconButton, Modal, Segmented, TextField, cn } from '../ui';
 import { DialogEditPanel } from '../material/files/DialogEditPanel';
@@ -15,11 +15,12 @@ import {
     type ConfigGenTemplateDefaults,
 } from '../../api/config-editor';
 import { invalidateSSRPOptionsCache } from '../SSRP/RolePlaySettings';
-import { directiveModeForDirectiveId } from '../SSRP/ImageGenerationSettings';
+import { API_V45_DIRECTIVE_PREFIX, directiveModeForDirectiveId } from '../SSRP/ImageGenerationSettings';
 import { getComfyUIConfig } from '../../api/comfyui';
 import { subscribeConfigFilesChanged } from '../../lib/configFilesChanged';
 import { notifyConfigGenTemplatesChanged } from '../../lib/configGenTemplatesChanged';
 import { ConfirmDialog } from '../ConfirmDialog';
+import { showConfirm } from '../AppDialogHost';
 import { SimpleCharacterForm, EMPTY_SIMPLE_CHARACTER, simpleCharacterToMarkdown } from './SimpleCharacterForm';
 import { CharacterTagsEditor, type SaveHandle } from './character/CharacterTagsEditor';
 import { EmotionImageTab } from './character/EmotionImageTab';
@@ -139,6 +140,8 @@ const API_CONNECTION_INSTRUCTION_PREFIX = 'openai-compat-connection:';
 
 interface EditableProviderInstruction extends ProviderInstruction {
     connectionId?: string;
+    // 一覧でまとめて出すときの接続先の名前（接続別ファイルだけが持つ）
+    connectionLabel?: string;
     locale?: ApiProviderInstructionLocale;
 }
 
@@ -146,6 +149,24 @@ const apiConnectionInstructionID = (connectionId: string, locale: ApiProviderIns
     `${API_CONNECTION_INSTRUCTION_PREFIX}${connectionId}:${locale}`
 );
 
+
+// AIプロバイダ指示を一覧でまとめるときの、ID の先頭とプロバイダ名（先に当たったものを使う）
+const PROVIDER_GROUPS: { prefix: string; label: string }[] = [
+    { prefix: 'antigravity', label: 'Antigravity' },
+    { prefix: 'claude', label: 'Claude' },
+    { prefix: 'gemini', label: 'Gemini' },
+    { prefix: 'muse-', label: 'Muse Code' },
+    { prefix: 'openai-compat-openrouter-', label: 'OpenRouter' },
+    { prefix: 'openai-compat-deepseek-', label: 'DeepSeek' },
+    { prefix: 'openai-compat-opencode-go-', label: 'OpenCode Go' },
+];
+
+// 画像生成分析指示の対象のモデル（一覧の切り替え）
+type DirectiveModel = 'comfyui' | 'v5' | 'v4_5';
+const DIRECTIVE_MODELS: DirectiveModel[] = ['comfyui', 'v5', 'v4_5'];
+const directiveModelOf = (id: string): DirectiveModel => (
+    id.startsWith(API_V45_DIRECTIVE_PREFIX) ? 'v4_5' : id.startsWith('api_') ? 'v5' : 'comfyui'
+);
 
 // 種別の6つのまとまり（素材づくりの一覧の切り替え）
 type KindGroupId = 'character' | 'scene' | 'individual' | 'user' | 'style' | 'ai';
@@ -263,6 +284,8 @@ export const ConfigEditorModal: React.FC<Props> = ({
     const [isSaving, setIsSaving] = useState(false);
     const [, setIsDeleting] = useState(false);
     const [toast, setToast] = useState('');
+    // 「対話で編集」で送ってから結果が本文に入るまで。AI が同じファイルを書き換えるため、本文を変える操作をさせない
+    const [dialogBusy, setDialogBusy] = useState(false);
 
     // AIプロバイダ指示ファイル種別（固定ファイル＋API接続別ファイル。編集のみ）
     const [providerFiles, setProviderFiles] = useState<EditableProviderInstruction[]>([]);
@@ -339,6 +362,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                 // 接続別の追加指示には同梱デフォルトが無い
                 hasDefault: false,
                 connectionId: connection.id,
+                connectionLabel: connection.label,
                 locale,
                 }];
             })
@@ -376,6 +400,12 @@ export const ConfigEditorModal: React.FC<Props> = ({
             }
         }).catch(() => {});
     }, [isOpen, backendUrl]);
+
+    // 本文の読み込みを始める。返す関数は、その後に別の読み込みや種別の変更が始まっていなければ true を返す
+    const beginContentLoad = () => {
+        const loadVersion = ++contentLoadVersion.current;
+        return () => loadVersion === contentLoadVersion.current;
+    };
 
     // 種別変更時
     useEffect(() => {
@@ -567,22 +597,28 @@ export const ConfigEditorModal: React.FC<Props> = ({
     };
 
     // AIプロバイダ指示ファイル選択（編集のみ。未作成は空から書き始める）
+    // 選択だけを先に変えると、読めなかったときに前の本文を別のファイルへ保存できてしまう。AI への指示はどれも、
+    // 本文が届いてから選択と本文を同時に変え、読めなければ両方とも元のままにする。
     const handleSelectProvider = async (id: string) => {
-        setSelectedProviderId(id);
-        if (!id) { setContent(''); setIsDirty(false); return; }
+        const isCurrent = beginContentLoad();
         try {
             const selected = providerFiles.find(file => file.id === id);
+            let text = '';
             if (selected?.connectionId && selected.locale) {
                 const response = await fetchApiProviderSystemPrompt(backendUrl, selected.connectionId, selected.locale);
+                if (!isCurrent()) return;
                 setProviderFiles(previous => previous.map(file => (
                     file.id === id ? { ...file, file: response.file } : file
                 )));
-                setContent(response.content);
-            } else {
-                setContent(await getProviderInstruction(backendUrl, id));
+                text = response.content;
+            } else if (id) {
+                text = await getProviderInstruction(backendUrl, id);
+                if (!isCurrent()) return;
             }
+            setSelectedProviderId(id);
+            setContent(text);
             setIsDirty(false);
-        } catch { showToast(t(CONFIG_EDITOR_I18N_KEYS.providerLoadFailed)); }
+        } catch { if (isCurrent()) showToast(t(CONFIG_EDITOR_I18N_KEYS.providerLoadFailed)); }
     };
 
     // API接続先管理から指定された接続・言語の指示ファイルを直接開く。
@@ -622,30 +658,40 @@ export const ConfigEditorModal: React.FC<Props> = ({
 
     // 画像生成分析指示ファイル選択（編集のみ。未作成は空から書き始める）
     const handleSelectComfyDirective = async (id: string) => {
-        setSelectedComfyDirectiveId(id);
-        if (!id) { setContent(''); setIsDirty(false); return; }
+        const isCurrent = beginContentLoad();
         try {
-            setContent(await getComfyDirective(backendUrl, id));
+            const text = id ? await getComfyDirective(backendUrl, id) : '';
+            if (!isCurrent()) return;
+            setSelectedComfyDirectiveId(id);
+            if (id) setPickedDirectiveModel(directiveModelOf(id));
+            setContent(text);
             setIsDirty(false);
-        } catch { showToast(t(CONFIG_EDITOR_I18N_KEYS.fileLoadFailed)); }
+        } catch { if (isCurrent()) showToast(t(CONFIG_EDITOR_I18N_KEYS.fileLoadFailed)); }
+    };
+
+    // 保存できなかったことを知らせる。AI への指示の保存は、呼び出し側が移ってよいかを決められるよう成否を返す
+    const failSave = (): false => {
+        showToast(t(CONFIG_EDITOR_I18N_KEYS.saveFailed));
+        return false;
     };
 
     // 画像生成分析指示ファイル保存（上書きのみ）
-    const handleSaveComfyDirective = async () => {
-        if (!selectedComfyDirectiveId) return;
+    const handleSaveComfyDirective = async (): Promise<boolean> => {
+        if (!selectedComfyDirectiveId) return failSave();
         setIsSaving(true);
         try {
             await saveComfyDirective(backendUrl, selectedComfyDirectiveId, content);
             setIsDirty(false);
             showToast(t(CONFIG_EDITOR_I18N_KEYS.saved));
-        } catch { showToast(t(CONFIG_EDITOR_I18N_KEYS.saveFailed)); }
+            return true;
+        } catch { return failSave(); }
         finally { setIsSaving(false); }
     };
 
     // 画像生成分析指示ファイルを同梱デフォルトへ戻す（編集内容破棄のため確認を挟む）
     const handleResetComfyDirective = async () => {
         if (!selectedComfyDirectiveId) return;
-        if (!window.confirm(t(CONFIG_EDITOR_I18N_KEYS.comfyDirectiveResetConfirm))) return;
+        if (!(await showConfirm(t(CONFIG_EDITOR_I18N_KEYS.comfyDirectiveResetConfirm)))) return;
         setIsSaving(true);
         try {
             const restored = await resetComfyDirective(backendUrl, selectedComfyDirectiveId);
@@ -661,73 +707,81 @@ export const ConfigEditorModal: React.FC<Props> = ({
     const CONFIG_GEN_TEMPLATE_ID_PREFIX = 'template:';
 
     // テンプレート一覧と既定を読み込み、既定（無ければ先頭）を選択して本文を表示する。
+    // 対象・種類・テンプレート名・本文は保存先を決める組なので、全部そろってからまとめて変える。
     const loadConfigGenTemplates = async (target: string, kind: ConfigGenTemplateKind, preferName?: string) => {
+        const isCurrent = beginContentLoad();
         try {
             const [names, defaults] = await Promise.all([
                 listConfigGenTemplates(backendUrl, target, configGenLocale, kind),
                 getConfigGenTemplateDefaults(backendUrl),
             ]);
-            setConfigGenTemplateNames(names);
-            setConfigGenTemplateDefaults(defaults);
             const def = configGenTemplateDefaultName(defaults, target, configGenLocale, kind);
             const pick = preferName && names.includes(preferName) ? preferName : (names.includes(def) ? def : (names[0] ?? ''));
-            await handleSelectConfigGenTemplateName(target, kind, pick);
-        } catch { showToast(t(CONFIG_EDITOR_I18N_KEYS.fileLoadFailed)); }
+            const text = pick ? await getConfigGenTemplate(backendUrl, target, configGenLocale, kind, pick) : '';
+            if (!isCurrent()) return;
+            setSelectedConfigGenTarget(target);
+            setSelectedConfigGenInstructionId(CONFIG_GEN_TEMPLATE_ID_PREFIX + kind);
+            setConfigGenTemplateKind(kind);
+            setConfigGenTemplateNames(names);
+            setConfigGenTemplateDefaults(defaults);
+            setSelectedConfigGenTemplateName(pick);
+            setConfigGenTemplateNewName('');
+            setContent(text);
+            setIsDirty(false);
+        } catch { if (isCurrent()) showToast(t(CONFIG_EDITOR_I18N_KEYS.fileLoadFailed)); }
     };
 
     const handleSelectConfigGenTemplateName = async (target: string, kind: ConfigGenTemplateKind, name: string) => {
-        setSelectedConfigGenTemplateName(name);
-        setConfigGenTemplateNewName('');
-        if (!name) { setContent(''); setIsDirty(false); return; }
+        const isCurrent = beginContentLoad();
         try {
-            setContent(await getConfigGenTemplate(backendUrl, target, configGenLocale, kind, name));
+            const text = name ? await getConfigGenTemplate(backendUrl, target, configGenLocale, kind, name) : '';
+            if (!isCurrent()) return;
+            setSelectedConfigGenTemplateName(name);
+            setConfigGenTemplateNewName('');
+            setContent(text);
             setIsDirty(false);
-        } catch { showToast(t(CONFIG_EDITOR_I18N_KEYS.fileLoadFailed)); }
+        } catch { if (isCurrent()) showToast(t(CONFIG_EDITOR_I18N_KEYS.fileLoadFailed)); }
     };
 
     const handleSelectConfigGenInstruction = async (id: string) => {
         // 旧 ID 形式（<target>-search_template-<locale> 等）はテンプレート種類へ読み替える（設定自動生成タブからの遷移用）。
         const legacy = id.match(/^(.+)-(search|setting)_template-[a-z]+$/);
         if (legacy) {
-            setSelectedConfigGenTarget(legacy[1]);
-            id = CONFIG_GEN_TEMPLATE_ID_PREFIX + legacy[2];
-            setSelectedConfigGenInstructionId(id);
-            const kind = legacy[2] as ConfigGenTemplateKind;
-            setConfigGenTemplateKind(kind);
-            await loadConfigGenTemplates(legacy[1], kind);
+            await loadConfigGenTemplates(legacy[1], legacy[2] as ConfigGenTemplateKind);
             return;
         }
-        setSelectedConfigGenInstructionId(id);
         if (id.startsWith(CONFIG_GEN_TEMPLATE_ID_PREFIX)) {
-            const kind = id.slice(CONFIG_GEN_TEMPLATE_ID_PREFIX.length) as ConfigGenTemplateKind;
-            setConfigGenTemplateKind(kind);
-            await loadConfigGenTemplates(selectedConfigGenTarget, kind);
+            await loadConfigGenTemplates(selectedConfigGenTarget, id.slice(CONFIG_GEN_TEMPLATE_ID_PREFIX.length) as ConfigGenTemplateKind);
             return;
         }
-        setConfigGenTemplateKind('');
-        setConfigGenTemplateNames([]);
-        setSelectedConfigGenTemplateName('');
-        if (!id) { setContent(''); setIsDirty(false); return; }
-        const target = id.split('-')[0];
-        if (target) setSelectedConfigGenTarget(target);
+        const isCurrent = beginContentLoad();
         try {
-            setContent(await getConfigGenInstruction(backendUrl, id));
+            const text = id ? await getConfigGenInstruction(backendUrl, id) : '';
+            if (!isCurrent()) return;
+            const target = id.split('-')[0];
+            if (target) setSelectedConfigGenTarget(target);
+            setSelectedConfigGenInstructionId(id);
+            setConfigGenTemplateKind('');
+            setConfigGenTemplateNames([]);
+            setSelectedConfigGenTemplateName('');
+            setContent(text);
             setIsDirty(false);
-        } catch { showToast(t(CONFIG_EDITOR_I18N_KEYS.fileLoadFailed)); }
+        } catch { if (isCurrent()) showToast(t(CONFIG_EDITOR_I18N_KEYS.fileLoadFailed)); }
     };
 
     // 新規テンプレート: 選択を外し本文を空にする（名前を入力して保存すると作成される）。
     const handleNewConfigGenTemplate = () => {
+        beginContentLoad();
         setSelectedConfigGenTemplateName('');
         setConfigGenTemplateNewName('');
         setContent('');
         setIsDirty(false);
     };
 
-    const handleSaveConfigGenTemplate = async () => {
-        if (!configGenTemplateKind) return;
+    const handleSaveConfigGenTemplate = async (): Promise<boolean> => {
+        if (!configGenTemplateKind) return failSave();
         const name = (selectedConfigGenTemplateName || configGenTemplateNewName).trim();
-        if (!name) { showToast(t(CONFIG_EDITOR_I18N_KEYS.configGenTemplateNameRequired)); return; }
+        if (!name) { showToast(t(CONFIG_EDITOR_I18N_KEYS.configGenTemplateNameRequired)); return false; }
         setIsSaving(true);
         try {
             await saveConfigGenTemplate(backendUrl, selectedConfigGenTarget, configGenLocale, configGenTemplateKind, name, content);
@@ -735,7 +789,8 @@ export const ConfigEditorModal: React.FC<Props> = ({
             notifyConfigGenTemplatesChanged();
             await loadConfigGenTemplates(selectedConfigGenTarget, configGenTemplateKind, name);
             showToast(t(CONFIG_EDITOR_I18N_KEYS.saved));
-        } catch { showToast(t(CONFIG_EDITOR_I18N_KEYS.saveFailed)); }
+            return true;
+        } catch { return failSave(); }
         finally { setIsSaving(false); }
     };
 
@@ -752,7 +807,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
     const handleDeleteConfigGenTemplate = async () => {
         if (!configGenTemplateKind || !selectedConfigGenTemplateName) return;
         const msg = t(CONFIG_EDITOR_I18N_KEYS.configGenTemplateDeleteConfirm).split('{{name}}').join(selectedConfigGenTemplateName);
-        if (!window.confirm(msg)) return;
+        if (!(await showConfirm(msg))) return;
         try {
             await deleteConfigGenTemplate(backendUrl, selectedConfigGenTarget, configGenLocale, configGenTemplateKind, selectedConfigGenTemplateName);
             notifyConfigGenTemplatesChanged();
@@ -762,8 +817,8 @@ export const ConfigEditorModal: React.FC<Props> = ({
     };
 
     // 設定自動生成指示ファイル保存（上書きのみ）
-    const handleSaveConfigGenInstruction = async () => {
-        if (!selectedConfigGenInstructionId) return;
+    const handleSaveConfigGenInstruction = async (): Promise<boolean> => {
+        if (!selectedConfigGenInstructionId) return failSave();
         setIsSaving(true);
         try {
             await saveConfigGenInstruction(backendUrl, selectedConfigGenInstructionId, content);
@@ -771,14 +826,15 @@ export const ConfigEditorModal: React.FC<Props> = ({
             // exists 表示の更新（初回保存後にファイルが生まれる）。
             listConfigGenInstructions(backendUrl).then(setConfigGenInstructionFiles).catch(() => {});
             showToast(t(CONFIG_EDITOR_I18N_KEYS.saved));
-        } catch { showToast(t(CONFIG_EDITOR_I18N_KEYS.saveFailed)); }
+            return true;
+        } catch { return failSave(); }
         finally { setIsSaving(false); }
     };
 
     // 設定自動生成指示ファイルを同梱デフォルトへ戻す（編集内容破棄のため確認を挟む）
     const handleResetConfigGenInstruction = async () => {
         if (!selectedConfigGenInstructionId) return;
-        if (!window.confirm(t(CONFIG_EDITOR_I18N_KEYS.comfyDirectiveResetConfirm))) return;
+        if (!(await showConfirm(t(CONFIG_EDITOR_I18N_KEYS.comfyDirectiveResetConfirm)))) return;
         setIsSaving(true);
         try {
             const restored = await resetConfigGenInstruction(backendUrl, selectedConfigGenInstructionId);
@@ -790,8 +846,8 @@ export const ConfigEditorModal: React.FC<Props> = ({
     };
 
     // AIプロバイダ指示ファイル保存（上書きのみ）
-    const handleSaveProvider = async () => {
-        if (!selectedProviderId) return;
+    const handleSaveProvider = async (): Promise<boolean> => {
+        if (!selectedProviderId) return failSave();
         setIsSaving(true);
         try {
             const selected = providerFiles.find(file => file.id === selectedProviderId);
@@ -804,14 +860,15 @@ export const ConfigEditorModal: React.FC<Props> = ({
             // exists 表示の更新（初回保存後にファイルが生まれる）。
             loadProviderFiles().catch(() => {});
             showToast(t(CONFIG_EDITOR_I18N_KEYS.saved));
-        } catch { showToast(t(CONFIG_EDITOR_I18N_KEYS.saveFailed)); }
+            return true;
+        } catch { return failSave(); }
         finally { setIsSaving(false); }
     };
 
     // AIプロバイダ指示ファイルを同梱デフォルトへ戻す（編集内容破棄のため確認を挟む）
     const handleResetProvider = async () => {
         if (!selectedProviderId) return;
-        if (!window.confirm(t(CONFIG_EDITOR_I18N_KEYS.comfyDirectiveResetConfirm))) return;
+        if (!(await showConfirm(t(CONFIG_EDITOR_I18N_KEYS.comfyDirectiveResetConfirm)))) return;
         setIsSaving(true);
         try {
             const restored = await resetProviderInstruction(backendUrl, selectedProviderId);
@@ -984,7 +1041,9 @@ export const ConfigEditorModal: React.FC<Props> = ({
     // 表示しているまとまりの種別ごとのファイル一覧
     const [groupFiles, setGroupFiles] = useState<Record<string, ConfigFileEntry[]>>({});
     // 全体の設定で使っている画像生成分析指示の形式（「使用中」の印に使う）
-    const [activeDirectiveModes, setActiveDirectiveModes] = useState<{ comfyui: string; api: string } | null>(null);
+    const [activeDirectiveModes, setActiveDirectiveModes] = useState<{ comfyui: string; api: string; apiIsV45: boolean; useApi: boolean } | null>(null);
+    // 画像生成分析指示の一覧で選んでいるモデル（null の間は、全体の設定で使っているモデル）
+    const [pickedDirectiveModel, setPickedDirectiveModel] = useState<DirectiveModel | null>(null);
     const [auxTab, setAuxTab] = useState<AuxTab>('info');
     // 狭い画面で本文の入力欄を表示しているか（false なら付属のタブの中身を表示）
     const [narrowBody, setNarrowBody] = useState(true);
@@ -1060,7 +1119,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                 listComfyDirectives(backendUrl).then(setComfyDirectiveFiles).catch(() => {});
                 // 全体の設定で使っている形式（「使用中」の印に使う。ComfyUI 用と APIサービス用で別）
                 getComfyUIConfig(backendUrl)
-                    .then(cfg => setActiveDirectiveModes({ comfyui: cfg.directiveMode, api: cfg.apiDirectiveMode || 'danbooru_only' }))
+                    .then(cfg => setActiveDirectiveModes({ comfyui: cfg.directiveMode, api: cfg.apiDirectiveMode || 'danbooru_only', apiIsV45: (cfg.apiServiceSettings?.novelai?.model ?? '').startsWith('nai-diffusion-4-5-'), useApi: cfg.imageBackend === 'api' }))
                     .catch(() => {});
             }
             return;
@@ -1290,13 +1349,11 @@ export const ConfigEditorModal: React.FC<Props> = ({
     // 上の帯の「保存」：本文と、変更のあった付属の欄（作品・タグ、画像生成、紐づけ）をまとめて保存する
     const saveAll = async (): Promise<boolean> => {
         if (templateMode) return saveTemplateNow();
-        if (isProviderCategory) { await handleSaveProvider(); return true; }
-        if (isComfyDirectiveCategory) { await handleSaveComfyDirective(); return true; }
-        if (isConfigGenInstructionCategory) {
-            if (configGenTemplateKind) await handleSaveConfigGenTemplate();
-            else await handleSaveConfigGenInstruction();
-            return true;
-        }
+        if (isProviderCategory) return handleSaveProvider();
+        if (isComfyDirectiveCategory) return handleSaveComfyDirective();
+        if (isConfigGenInstructionCategory) return configGenTemplateKind ? handleSaveConfigGenTemplate() : handleSaveConfigGenInstruction();
+        // AI が同じファイルを書き換えている間は本文を保存しない（付属の欄だけの保存はできる）
+        if (dialogBusy && isDirty) return failSave();
         if (isDirty || selectedExistingFile === null) {
             const result = await handleSave(
                 saveMode === 'new' ? { kind: 'new', name: title } : { kind: 'overwrite', entry: selectedExistingFile! },
@@ -1468,13 +1525,14 @@ export const ConfigEditorModal: React.FC<Props> = ({
         void handleSave({ kind: 'new', name });
     };
 
-    const menuItems: { key: string; label: string; icon: React.ReactNode; onClick: () => void; danger?: boolean }[] = [];
+    const menuItems: { key: string; label: string; icon: React.ReactNode; onClick: () => void; danger?: boolean; disabled?: boolean }[] = [];
     if (!templateMode && !isFixedFileCategory) {
         templates.forEach(name => menuItems.push({
             key: `tmpl-${name}`,
             label: formatText(tm(MATERIAL_I18N_KEYS.rebuildFromTemplate), { name }),
             icon: <BookTemplate size={14} />,
             onClick: () => { void handleSelectTemplate(name); },
+            disabled: dialogBusy,
         }));
         // 取り込み先の種別を添える（まとまりに種別が複数あるとき、どこへ入るかが分かるように）
         menuItems.push({ key: 'import', label: formatWithNote(uiCatalog, tm(MATERIAL_I18N_KEYS.importMd), categoryLabel(selectedCategoryId)), icon: <Upload size={14} />, onClick: () => importInputRef.current?.click() });
@@ -1494,19 +1552,20 @@ export const ConfigEditorModal: React.FC<Props> = ({
         menuItems.push({ key: 'reset', label: tm(MATERIAL_I18N_KEYS.resetDefault), icon: <RotateCcw size={14} />, onClick: () => { void handleResetConfigGenInstruction(); } });
     }
     if (!templateMode && !isFixedFileCategory && selectedExistingFile) {
-        menuItems.push({ key: 'delete', label: tm(MATERIAL_I18N_KEYS.deleteFile), icon: <Trash2 size={14} />, onClick: handleDelete, danger: true });
+        menuItems.push({ key: 'delete', label: tm(MATERIAL_I18N_KEYS.deleteFile), icon: <Trash2 size={14} />, onClick: handleDelete, danger: true, disabled: dialogBusy });
     }
 
     // 一覧の1行
-    // 画像生成分析指示のうち、全体の設定で使っている形式のもの（APIサービス用は「api_」で始まる）
+    // 画像生成分析指示のうち、全体の設定で使っている形式のもの（APIサービス用は「api_」で始まり、
+    // 使用モデルの世代も合うものだけを「使用中」とする）
     const directiveInUse = (id: string): boolean => {
         if (!activeDirectiveModes) return false;
+        if (id.startsWith('api_') && id.startsWith(API_V45_DIRECTIVE_PREFIX) !== activeDirectiveModes.apiIsV45) return false;
         const mode = id.startsWith('api_') ? activeDirectiveModes.api : activeDirectiveModes.comfyui;
         return directiveModeForDirectiveId(id) === mode;
     };
 
-    // warn：編集をすすめない行（設定自動生成の作成指示）を警告の色にする
-    const listRow = (key: string, label: string, sub: string | null, selected: boolean, onClick: () => void, badge?: string, warn = false) => (
+    const listRow = (key: string, label: string, sub: string | null, selected: boolean, onClick: () => void, badge?: string) => (
         <button
             key={key}
             type="button"
@@ -1518,12 +1577,55 @@ export const ConfigEditorModal: React.FC<Props> = ({
         >
             <FileText size={14} className="shrink-0 text-fg-muted" />
             <span className="min-w-0 flex-1">
-                <span className={cn('block truncate text-[13px]', selected && 'font-semibold', warn && 'text-warn')}>{label}</span>
+                <span className={cn('block truncate text-[13px]', selected && 'font-semibold')}>{label}</span>
                 {sub && <span className="block truncate text-xs text-fg-muted">{sub}</span>}
             </span>
             {badge && <span className="shrink-0 text-xs px-1.5 rounded-full bg-accent-soft text-fg">{badge}</span>}
         </button>
     );
+
+    // AIプロバイダ指示を、プロバイダ（接続別ファイルは接続先）ごとにまとめる
+    const providerFileLabel = (file: EditableProviderInstruction) => resolveMessage(uiCatalog, `configEditor.providerInstruction.${file.id}`, file.label);
+    const providerGroups: { key: string; label: string; files: EditableProviderInstruction[] }[] = [];
+    providerFiles.forEach(file => {
+        const known = PROVIDER_GROUPS.find(group => file.id.startsWith(group.prefix));
+        const group = file.connectionId
+            ? { key: `connection:${file.connectionId}`, label: file.connectionLabel ?? file.label }
+            : known
+                ? { key: known.prefix, label: known.label }
+                : file.id.startsWith('openai-compat-')
+                    ? { key: 'openai-compat-', label: t(CONFIG_EDITOR_I18N_KEYS.providerGroupCommon) }
+                    : { key: file.id, label: providerFileLabel(file) };
+        const existing = providerGroups.find(g => g.key === group.key);
+        if (existing) existing.files.push(file);
+        else providerGroups.push({ ...group, files: [file] });
+    });
+
+    // 設定自動生成指示の、対象ごとのファイル（id は開くときの ID、match は開いているかの照合に使う値）
+    const configGenRows = (target: string) => [
+        { id: `${target}-search_template-${configGenLocale}`, match: `${CONFIG_GEN_TEMPLATE_ID_PREFIX}search`, label: t(CONFIG_EDITOR_I18N_KEYS.configGenTemplateSearch), warn: false },
+        { id: `${target}-setting_template-${configGenLocale}`, match: `${CONFIG_GEN_TEMPLATE_ID_PREFIX}setting`, label: t(CONFIG_EDITOR_I18N_KEYS.configGenTemplateSetting), warn: false },
+        // 作成指示は編集をすすめないので警告の色にする
+        ...visibleConfigGenInstructionFiles.filter(f => f.target === target).map(f => ({ id: f.id, match: f.id, label: configGenMethodLabel(f), warn: true })),
+    ];
+
+    // 一覧で選んだプロバイダ・対象の中から、本文の上のプルダウンで選ぶファイル
+    const fixedFileOptions: { id: string; label: string; warn?: boolean }[] = isProviderCategory && selectedProviderId
+        ? (providerGroups.find(g => g.files.some(f => f.id === selectedProviderId))?.files ?? []).map(f => ({ id: f.id, label: providerFileLabel(f) }))
+        : isConfigGenInstructionCategory && selectedConfigGenInstructionId
+            ? configGenRows(selectedConfigGenTarget)
+            : [];
+    const selectedFixedFileOption = isProviderCategory
+        ? selectedProviderId
+        : configGenRows(selectedConfigGenTarget).find(row => row.match === selectedConfigGenInstructionId)?.id ?? '';
+
+    const directiveModel: DirectiveModel = pickedDirectiveModel
+        ?? (activeDirectiveModes?.useApi ? (activeDirectiveModes.apiIsV45 ? 'v4_5' : 'v5') : 'comfyui');
+    const directiveModelLabel = (model: DirectiveModel) => t(`configEditor.comfyDirective.model.${model}`);
+    const directiveShortLabel = (id: string, fallback: string) => {
+        const key = `configEditor.comfyDirective.short.${id.replace(/^api_(v5|v4_5)_/, '')}`;
+        return resolveMessage(uiCatalog, key, CONFIG_EDITOR_TEXT_FALLBACK_JA[key] || fallback);
+    };
 
     const listSections: React.ReactNode[] = [];
     if (templateMode) {
@@ -1550,48 +1652,62 @@ export const ConfigEditorModal: React.FC<Props> = ({
             </section>,
         );
     } else if (isAiGroup) {
-        const providerRows = providerFiles
-            .map(p => ({ id: p.id, label: resolveMessage(uiCatalog, `configEditor.providerInstruction.${p.id}`, p.label) }))
-            .filter(p => matches(p.label));
+        // プロバイダ・対象を押すと、その中の（探しているときは当てはまる）最初のファイルを開く。
+        // 開いているものを押したときは、そのままにする
+        const openFirst = (categoryId: string, ids: string[], currentId: string) => {
+            if (ids.includes(currentId)) setListOpenNarrow(false);
+            else openFixedItem(categoryId, ids[0]);
+        };
+        const heading = (text: string) => <h3 className="px-2.5 pt-3 pb-1 text-xs font-bold tracking-wider text-fg-muted">{text}</h3>;
+        const providerRows = providerGroups
+            .map(g => ({ ...g, files: matches(g.label) ? g.files : g.files.filter(f => matches(providerFileLabel(f))) }))
+            .filter(g => g.files.length > 0);
         listSections.push(
             <section key="provider" className="mb-2">
-                <h3 className="px-2.5 pt-3 pb-1 text-xs font-bold tracking-wider text-fg-muted">{categoryLabel(PROVIDER_CATEGORY_ID)}</h3>
-                {providerRows.map(p => listRow(`p-${p.id}`, p.label, null, isProviderCategory && selectedProviderId === p.id, () => openFixedItem(PROVIDER_CATEGORY_ID, p.id)))}
+                {heading(categoryLabel(PROVIDER_CATEGORY_ID))}
+                {providerRows.map(g => listRow(
+                    `p-${g.key}`, g.label, null,
+                    isProviderCategory && g.files.some(f => f.id === selectedProviderId),
+                    () => openFirst(PROVIDER_CATEGORY_ID, g.files.map(f => f.id), isProviderCategory ? selectedProviderId : ''),
+                ))}
             </section>,
         );
-        const targets = Array.from(new Set(visibleConfigGenInstructionFiles.map(f => f.target)));
-        targets.forEach(target => {
-            const rows = [
-                { id: `${target}-search_template-${configGenLocale}`, match: `${CONFIG_GEN_TEMPLATE_ID_PREFIX}search`, label: t(CONFIG_EDITOR_I18N_KEYS.configGenTemplateSearch), warn: false },
-                { id: `${target}-setting_template-${configGenLocale}`, match: `${CONFIG_GEN_TEMPLATE_ID_PREFIX}setting`, label: t(CONFIG_EDITOR_I18N_KEYS.configGenTemplateSetting), warn: false },
-                // 作成指示は編集をすすめないので警告の色にする
-                ...visibleConfigGenInstructionFiles.filter(f => f.target === target).map(f => ({ id: f.id, match: f.id, label: configGenMethodLabel(f), warn: true })),
-            ].filter(row => matches(row.label));
-            if (rows.length === 0) return;
-            listSections.push(
-                <section key={`cg-${target}`} className="mb-2">
-                    <h3 className="px-2.5 pt-3 pb-1 text-xs font-bold tracking-wider text-fg-muted">
-                        {formatLabelValue(uiCatalog, categoryLabel(CONFIG_GEN_INSTRUCTION_CATEGORY_ID), categoryLabel(target))}
-                    </h3>
-                    {rows.map(row => listRow(
-                        `cg-${row.id}`, row.label, null,
-                        isConfigGenInstructionCategory && selectedConfigGenTarget === target && selectedConfigGenInstructionId === row.match,
-                        () => openFixedItem(CONFIG_GEN_INSTRUCTION_CATEGORY_ID, row.id),
-                        undefined,
-                        row.warn,
-                    ))}
-                </section>,
-            );
-        });
+        const targetRows = Array.from(new Set(visibleConfigGenInstructionFiles.map(f => f.target)))
+            .map(target => ({ target, label: categoryLabel(target), rows: configGenRows(target) }))
+            .map(g => ({ ...g, rows: matches(g.label) ? g.rows : g.rows.filter(row => matches(row.label)) }))
+            .filter(g => g.rows.length > 0);
+        listSections.push(
+            <section key="config-gen" className="mb-2">
+                {heading(categoryLabel(CONFIG_GEN_INSTRUCTION_CATEGORY_ID))}
+                {targetRows.map(g => {
+                    const selected = isConfigGenInstructionCategory && !!selectedConfigGenInstructionId && selectedConfigGenTarget === g.target;
+                    return listRow(
+                        `cg-${g.target}`, g.label, null, selected,
+                        () => openFirst(CONFIG_GEN_INSTRUCTION_CATEGORY_ID, g.rows.map(row => row.id), selected ? selectedFixedFileOption : ''),
+                    );
+                })}
+            </section>,
+        );
         if (comfyDirectiveVisible) {
+            // 探しているときは、選んでいるモデル以外のものも、モデル名を添えて出す
             const rows = comfyDirectiveFiles
-                .map(d => ({ id: d.id, label: resolveMessage(uiCatalog, `configEditor.comfyDirective.file.${d.id}`, d.label) }))
-                .filter(d => matches(d.label));
+                .map(d => ({ id: d.id, model: directiveModelOf(d.id), label: directiveShortLabel(d.id, d.label), full: resolveMessage(uiCatalog, `configEditor.comfyDirective.file.${d.id}`, d.label) }))
+                .filter(d => (query ? matches(d.label) || matches(d.full) || matches(directiveModelLabel(d.model)) : d.model === directiveModel));
             listSections.push(
                 <section key="comfy" className="mb-2">
-                    <h3 className="px-2.5 pt-3 pb-1 text-xs font-bold tracking-wider text-fg-muted">{categoryLabel(COMFY_DIRECTIVE_CATEGORY_ID)}</h3>
+                    {heading(categoryLabel(COMFY_DIRECTIVE_CATEGORY_ID))}
+                    {!query && (
+                        <div className="flex flex-wrap gap-1 px-2.5 py-1">
+                            {DIRECTIVE_MODELS.map(model => (
+                                <Chip key={model} selected={model === directiveModel} onClick={() => setPickedDirectiveModel(model)}>
+                                    {directiveModelLabel(model)}
+                                </Chip>
+                            ))}
+                        </div>
+                    )}
+                    <p className="px-2.5 pt-1 pb-0.5 text-xs text-fg-muted">{t(CONFIG_EDITOR_I18N_KEYS.comfyDirectiveKind)}</p>
                     {rows.map(d => listRow(
-                        `c-${d.id}`, d.label, null, isComfyDirectiveCategory && selectedComfyDirectiveId === d.id,
+                        `c-${d.id}`, d.label, query ? directiveModelLabel(d.model) : null, isComfyDirectiveCategory && selectedComfyDirectiveId === d.id,
                         () => openFixedItem(COMFY_DIRECTIVE_CATEGORY_ID, d.id),
                         directiveInUse(d.id) ? t(CONFIG_EDITOR_I18N_KEYS.comfyDirectiveInUse) : undefined,
                     ))}
@@ -1759,6 +1875,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                                 setIsDirty(false);
                             }}
                             onToast={showToast}
+                            onBusyChange={setDialogBusy}
                         />
                 ), 'h-full min-h-[320px]', 'h-[60vh] min-h-[320px]')}
                 {isCharacter && characterDirName && (
@@ -1796,7 +1913,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
     const handleSaveShortcut = (e: React.KeyboardEvent) => {
         if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 's') return;
         e.preventDefault();
-        if (isSaving || (isFixedFileCategory && !hasFixedSelection)) return;
+        if (isSaving || dialogBusy || (isFixedFileCategory && !hasFixedSelection)) return;
         void saveAll();
     };
 
@@ -1888,7 +2005,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                         value={isFixedFileCategory ? selectedFixedLabel : title}
                         onChange={e => { setTitle(e.target.value); setIsDirty(true); }}
                         placeholder={templateMode ? tm(MATERIAL_I18N_KEYS.templateBadge) : t(CONFIG_EDITOR_I18N_KEYS.titlePlaceholder)}
-                        disabled={isFixedFileCategory}
+                        disabled={isFixedFileCategory || dialogBusy}
                         className="flex-1 min-w-[8rem] bg-transparent border-0 outline-none font-head text-base font-bold text-fg placeholder:text-fg-muted disabled:opacity-80"
                     />
                     {templateMode && <span className="text-xs px-2 py-0.5 rounded-full bg-accent-soft text-fg">{tm(MATERIAL_I18N_KEYS.templateBadge)}</span>}
@@ -1899,6 +2016,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                             label={tm(MATERIAL_I18N_KEYS.modeText)}
                             value={isSimpleMode ? 'form' : 'text'}
                             onChange={value => {
+                                if (dialogBusy) return;
                                 if (value === 'form') handleToFormMode();
                                 else if (isSimpleMode) handleToStandardMode();
                             }}
@@ -1911,7 +2029,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                     <Button
                         size="sm"
                         variant="primary"
-                        disabled={isSaving || (isFixedFileCategory && !hasFixedSelection)}
+                        disabled={isSaving || dialogBusy || (isFixedFileCategory && !hasFixedSelection)}
                         onClick={() => { void saveAll(); }}
                     >
                         <Save size={14} />
@@ -1921,7 +2039,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                         <Button
                             size="sm"
                             variant="secondary"
-                            disabled={isSaving}
+                            disabled={isSaving || dialogBusy}
                             onClick={() => setSaveAsName(title)}
                             title={tm(MATERIAL_I18N_KEYS.saveAs)}
                             aria-label={tm(MATERIAL_I18N_KEYS.saveAs)}
@@ -1941,9 +2059,10 @@ export const ConfigEditorModal: React.FC<Props> = ({
                                     <button
                                         key={item.key}
                                         type="button"
+                                        disabled={item.disabled}
                                         onClick={() => { setMenuOpen(false); item.onClick(); }}
                                         className={cn(
-                                            'w-full flex items-center gap-2 px-2.5 py-2 rounded-ui text-left text-[13px] hover:bg-surface',
+                                            'w-full flex items-center gap-2 px-2.5 py-2 rounded-ui text-left text-[13px] hover:bg-surface disabled:opacity-40 disabled:cursor-not-allowed',
                                             item.danger ? 'text-danger' : 'text-fg',
                                         )}
                                     >
@@ -1958,6 +2077,21 @@ export const ConfigEditorModal: React.FC<Props> = ({
 
                 {/* 狭い画面のタブ欄（本文と付属のタブを切り替える） */}
                 {narrowTabs && paneTabBar}
+
+                {/* 一覧で選んだプロバイダ・対象の中の、指示ファイルの選択 */}
+                {fixedFileOptions.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-2 px-4 py-2 border-b border-line shrink-0">
+                        <span className="text-xs text-fg-muted">{t(CONFIG_EDITOR_I18N_KEYS.fixedFileSelect)}</span>
+                        <select
+                            aria-label={t(CONFIG_EDITOR_I18N_KEYS.fixedFileSelect)}
+                            value={selectedFixedFileOption}
+                            onChange={e => openFixedItem(selectedCategoryId, e.target.value)}
+                            className="h-8 min-w-0 max-w-full px-2 rounded-ui bg-surface border border-line-strong text-fg text-xs outline-none focus:border-accent"
+                        >
+                            {fixedFileOptions.map(option => <option key={option.id} value={option.id} className={cn(option.warn && 'text-warn')}>{option.label}</option>)}
+                        </select>
+                    </div>
+                )}
 
                 {/* 設定自動生成のテンプレート（名前の選択・新規・既定・削除） */}
                 {isConfigGenInstructionCategory && configGenTemplateKind && (
@@ -2015,12 +2149,20 @@ export const ConfigEditorModal: React.FC<Props> = ({
                     </p>
                 )}
 
+                {dialogBusy && (
+                    <p role="status" className="px-4 py-2 border-b border-line text-xs text-warn shrink-0 flex items-center gap-2">
+                        <Loader2 size={13} className="animate-spin" />
+                        {tm(MATERIAL_I18N_KEYS.dialogRunning)}
+                    </p>
+                )}
+
                 <div className={cn('flex-1 min-h-0 overflow-y-auto px-4 py-3', !showBodyPane && 'hidden')}>
                     {isSimpleMode && isCharacter && !templateMode ? (
                         <SimpleCharacterForm
                             value={simpleConfig}
                             onChange={v => { setSimpleConfig(v); setIsDirty(true); formEditedRef.current = true; }}
                             uiCatalog={uiCatalog}
+                            disabled={dialogBusy}
                         />
                     ) : (
                         <CodeEditor
@@ -2028,6 +2170,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                             onChange={v => { setContent(v); setIsDirty(true); }}
                             placeholder={t(CONFIG_EDITOR_I18N_KEYS.contentPlaceholder)}
                             uiCatalog={uiCatalog}
+                            readOnly={dialogBusy}
                         />
                     )}
                 </div>

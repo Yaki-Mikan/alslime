@@ -42,7 +42,7 @@ This feature requires a separate ComfyUI installation, an image-generation model
 
 ### Listen to Conversations in Voice
 
-The supporter-only Irodori-TTS integration has an AI speech synthesizer read your characters' replies aloud. Voices created from reference audio or designed in words can be assigned per character, and emotional expression via emojis is supported.
+The supporter-only Irodori-TTS integration has an AI speech synthesizer read your characters' replies aloud. Voices created from reference audio or designed in words can be assigned per character, and emotional expression via emojis and tags is supported.
 
 This feature requires building Irodori-TTS-Server separately and suitable GPU hardware. Only Japanese text can be read aloud. See the [text-to-speech manual](docs/manual/en/11-tts.md) for details.
 
@@ -55,7 +55,7 @@ This feature requires building Irodori-TTS-Server separately and suitable GPU ha
 | Conversations | AI CLI and model selection, session history, regeneration, conversation presets |
 | Data management | Configuration file editor, settings packs, backup and transfer |
 | Image generation | ComfyUI integration, generation from conversations, message attachments, background display |
-| Text-to-speech | Irodori-TTS integration, per-character voice assignment, emotional expression via emojis (Japanese only) |
+| Text-to-speech | Irodori-TTS integration, per-character voice assignment, emotional expression via emojis and tags (Japanese only) |
 | Languages | Japanese and English UI and manuals |
 
 ## Requirements

@@ -121,8 +121,10 @@ export const ParameterSchemaEditorModal: React.FC<ParameterSchemaEditorModalProp
     const [selectedSchemaId, setSelectedSchemaId] = useState<string | null>(null);
     // 編集中のスキーマデータ
     const [editingSchema, setEditingSchema] = useState<ParameterSchema | null>(null);
-    // 元のスキーマデータ（変更検出用）
+    // 保存済みのスキーマデータ（null なら新規作成）
     const [originalSchema, setOriginalSchema] = useState<ParameterSchema | null>(null);
+    // 変更の有無を比べる相手。読み込み・保存のほか、新しく作った直後とコピーした直後の内容も覚える
+    const [baselineSchema, setBaselineSchema] = useState<ParameterSchema | null>(null);
     // ローディング状態
     const [isLoading, setIsLoading] = useState(false);
     // 保存中状態
@@ -152,9 +154,9 @@ export const ParameterSchemaEditorModal: React.FC<ParameterSchemaEditorModalProp
 
     // 変更があるかどうか
     const isDirty = useCallback(() => {
-        if (!editingSchema || !originalSchema) return false;
-        return JSON.stringify(editingSchema) !== JSON.stringify(originalSchema);
-    }, [editingSchema, originalSchema]);
+        if (!editingSchema || !baselineSchema) return false;
+        return JSON.stringify(editingSchema) !== JSON.stringify(baselineSchema);
+    }, [editingSchema, baselineSchema]);
 
     // スキーマ一覧を取得
     const fetchSchemaList = useCallback(async () => {
@@ -189,6 +191,7 @@ export const ParameterSchemaEditorModal: React.FC<ParameterSchemaEditorModalProp
             const schema = data.schema as ParameterSchema;
             setEditingSchema(schema);
             setOriginalSchema(JSON.parse(JSON.stringify(schema)));
+            setBaselineSchema(schema);
             setSelectedSchemaId(schemaId);
             // 全グループを折りたたみ状態で初期化
             setExpandedGroups(new Set());
@@ -210,6 +213,7 @@ export const ParameterSchemaEditorModal: React.FC<ParameterSchemaEditorModalProp
             groups: []
         };
         setEditingSchema(newSchema);
+        setBaselineSchema(newSchema);
         setOriginalSchema(null);
         setSelectedSchemaId(null);
         setExpandedGroups(new Set());
@@ -350,6 +354,7 @@ export const ParameterSchemaEditorModal: React.FC<ParameterSchemaEditorModalProp
             await fetchSchemaList();
             setSelectedSchemaId(editingSchema.schemaId);
             setOriginalSchema(JSON.parse(JSON.stringify(editingSchema)));
+            setBaselineSchema(editingSchema);
             setErrorMessage(null);
 
         } catch (error) {
@@ -429,6 +434,7 @@ export const ParameterSchemaEditorModal: React.FC<ParameterSchemaEditorModalProp
             setSelectedSchemaId('');
             setOriginalSchema(null);
             setEditingSchema(copiedSchema);
+            setBaselineSchema(copiedSchema);
         };
 
         if (isDirty()) {
@@ -754,6 +760,7 @@ export const ParameterSchemaEditorModal: React.FC<ParameterSchemaEditorModalProp
                 const data = JSON.parse(e.target?.result as string);
                 if (data.schemaId && data.groups) {
                     setEditingSchema(data);
+                    setBaselineSchema(data);
                     setSelectedSchemaId('');
                     setOriginalSchema(null);
                 } else {
@@ -1781,6 +1788,8 @@ export const ParameterSchemaEditorModal: React.FC<ParameterSchemaEditorModalProp
                 </div>
             </div>
 
+            {/* 確認の窓は、この画面（z-[70]）より手前に出す */}
+            <div className="relative z-[80]">
             {/* 削除確認ダイアログ */}
             <ConfirmDialog
                 isOpen={showDeleteConfirm}
@@ -1836,6 +1845,7 @@ export const ParameterSchemaEditorModal: React.FC<ParameterSchemaEditorModalProp
                     setPendingDeleteGroupId(null);
                 }}
             />
+            </div>
         </>
     );
 };

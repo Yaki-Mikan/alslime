@@ -78,9 +78,11 @@ func seqID() func() string {
 	return func() string { return fmt.Sprintf("job_%d", atomic.AddInt64(&n, 1)) }
 }
 
-func TestSubmit_Status_Abort(t *testing.T) {
+func TestSubmit_Status_Cancel(t *testing.T) {
 	runner := newBlockingRunner()
-	mux := newTestMux(runner)
+	mux := http.NewServeMux()
+	queue := jobsvc.NewQueue(process.NewManager(), runner, seqID())
+	Register(mux, Deps{Queue: queue})
 
 	body := `{"message":"hello","sessionId":"s1","model":"gemini-3.1-pro-preview"}`
 	res := httptest.NewRecorder()
@@ -112,11 +114,8 @@ func TestSubmit_Status_Abort(t *testing.T) {
 		t.Fatalf("processing status 想定外: %#v", status)
 	}
 
-	abortRes := httptest.NewRecorder()
-	abortReq := httptest.NewRequest(http.MethodPost, config.APIPrefix+"/abort", nil)
-	mux.ServeHTTP(abortRes, abortReq)
-	if abortRes.Code != http.StatusOK {
-		t.Fatalf("abort code=%d body=%s", abortRes.Code, abortRes.Body.String())
+	if !queue.Cancel(submitted.JobID) {
+		t.Fatal("実行中のチャットを止められるはず")
 	}
 
 	canceledRes := httptest.NewRecorder()
@@ -127,7 +126,7 @@ func TestSubmit_Status_Abort(t *testing.T) {
 		t.Fatalf("canceled decode: %v", err)
 	}
 	if canceled.Status != string(jobsvc.StatusCanceled) {
-		t.Fatalf("abort 後は canceled のはず: %#v", canceled)
+		t.Fatalf("停止後は canceled のはず: %#v", canceled)
 	}
 }
 

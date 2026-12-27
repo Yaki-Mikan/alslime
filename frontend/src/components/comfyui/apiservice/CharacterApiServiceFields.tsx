@@ -1,13 +1,13 @@
 /**
  * CharacterApiServiceFields.tsx - API サービス側の人物プロンプト欄
  *
- * キャラクタープロンプト・身体的特徴・服装（名前とプロンプト）・追加ポジティブ／ネガティブ・
+ * 性別・キャラクタープロンプト・身体的特徴・服装（名前とプロンプト）・追加ポジティブ／ネガティブ・
  * 参照画像。キャラ設定の API サービスタブと、ユーザーの容姿設定の両方で使う。LoRA は無い。
  */
 
 import React from 'react';
 import { Trash2, Shirt, Image as ImageIcon } from 'lucide-react';
-import type { ApiServiceOutfit, CharacterApiServiceConfig, ReferenceImage } from '../../../api/comfyui';
+import type { ApiServiceOutfit, CharacterApiServiceConfig, ImageGender, ReferenceImage, ReferenceImageAdjustment } from '../../../api/comfyui';
 import type { I18NCatalog } from '../../../api/i18n';
 import { createComfyUIText } from '../i18n';
 import { ReferenceImageField } from './ReferenceImageField';
@@ -16,15 +16,17 @@ export interface ReferenceImageHandlers {
     imageUrl: (ref: ReferenceImage) => string;
     onAdd: (file: File) => Promise<void>;
     onRemove: (id: string) => Promise<void>;
-    /** モデルが参照画像に対応しないときの注記（無効表示） */
-    disabledNote?: string;
+    /** モデルが参照画像に対応しないときの注記（登録・編集はできる） */
+    unsupportedNote?: string;
+    /** 使用モデルが衣装の参照画像を受け付けないときの注記（衣装の参照画像があるときだけ出す） */
+    costumeNote?: string;
 }
 
 interface CharacterApiServiceFieldsProps {
     uiCatalog?: I18NCatalog | null;
     value: CharacterApiServiceConfig;
     /**
-     * 変更通知。commit が true の操作（服装の追加・削除、参照画像の種別・強さ・忠実度の変更）は
+     * 変更通知。commit が true の操作（性別の選択、服装の追加・削除、参照画像の種別・強さ・忠実度の変更）は
      * 入力欄を離れる契機が無いため、即時保存する画面はここで保存する。
      */
     onChange: (next: CharacterApiServiceConfig, commit?: boolean) => void;
@@ -60,7 +62,7 @@ export const CharacterApiServiceFields: React.FC<CharacterApiServiceFieldsProps>
     const addOutfit = () => update({ outfits: [...outfits, { name: '', prompt: '' }] });
     const removeOutfit = (index: number) => update({ outfits: outfits.filter((_, i) => i !== index) }, true);
 
-    const updateReference = (id: string, patch: Partial<Pick<ReferenceImage, 'kind' | 'strength' | 'fidelity'>>) => {
+    const updateReference = (id: string, patch: ReferenceImageAdjustment) => {
         const next = (value.referenceImages ?? []).map((r) => (r.id === id ? { ...r, ...patch } : r));
         update({ referenceImages: next }, true);
     };
@@ -68,6 +70,23 @@ export const CharacterApiServiceFields: React.FC<CharacterApiServiceFieldsProps>
     return (
         <div className="space-y-4">
             {description && <p className="text-xs text-fg-muted">{description}</p>}
+
+            {/* 性別 */}
+            <div className="space-y-1">
+                <label className="text-sm font-medium text-fg-muted">{CHARACTER.LABELS.GENDER}</label>
+                <select
+                    value={value.gender ?? ''}
+                    onChange={(e) => update({ gender: e.target.value as ImageGender }, true)}
+                    className={inputClass}
+                    aria-label={CHARACTER.LABELS.GENDER}
+                >
+                    <option value="">{CHARACTER.LABELS.GENDER_UNSET}</option>
+                    <option value="girl">{CHARACTER.LABELS.GENDER_GIRL}</option>
+                    <option value="boy">{CHARACTER.LABELS.GENDER_BOY}</option>
+                    <option value="other">{CHARACTER.LABELS.GENDER_OTHER}</option>
+                </select>
+                <p className="text-xs text-fg-muted">{CHARACTER.HELP.GENDER_DESC}</p>
+            </div>
 
             {/* キャラクタープロンプト */}
             <div className="space-y-1">
@@ -198,8 +217,8 @@ export const CharacterApiServiceFields: React.FC<CharacterApiServiceFieldsProps>
                         onAdd={referenceImages.onAdd}
                         onRemove={referenceImages.onRemove}
                         onUpdate={updateReference}
-                        disabled={!!referenceImages.disabledNote}
-                        note={referenceImages.disabledNote}
+                        note={referenceImages.unsupportedNote}
+                        costumeNote={referenceImages.costumeNote}
                     />
                 </div>
             )}

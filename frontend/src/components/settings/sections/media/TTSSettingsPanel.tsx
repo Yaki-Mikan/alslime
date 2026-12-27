@@ -1,7 +1,7 @@
 /**
  * TTSSettingsPanel.tsx - 設定画面「画像生成・読み上げ」の読み上げ
  *
- * 接続（接続先・API キー・待ち時間）、エンジンの管理、声の登録（一覧・試聴・削除・参照音声からの登録）、
+ * 読み上げの種類（Irodori-TTS・Fish Audio）の選択、接続（接続先・API キー・待ち時間）、エンジンの管理、声の登録（一覧・試聴・削除・参照音声からの登録）、
  * 読み上げ方（範囲・ナレーター・間）、絵文字による感情表現。
  * 接続の項目は下書きを持ち、設定画面の保存の帯から保存する。ほかの項目はその場で保存する。
  * part='voices' のときは声の登録と読み上げテストだけを出す（素材づくりの声のタブ）。設定画面では出さない。
@@ -11,8 +11,10 @@ import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { subscribeConfigFilesChanged } from '../../../../lib/configFilesChanged';
 import { BookA, ChevronDown, ChevronRight, Cpu, Download, Loader2, Mic, Play, Plug, Smile, Square, Trash2, Upload, Wand2 } from 'lucide-react';
 import { useIsWideScreen } from '../../../../hooks/useIsWideScreen';
-import { deleteTTSModel, deleteTTSVoice, encodeTTSLatent, fetchIrodoriServerStatus, fetchTTSHealth, fetchTTSModelDownloadStatus, fetchTTSRuntimeModels, fetchTTSRuntimeProfiles, fetchTTSVoices, getTTSCharacterConfig, getTTSConfig, getTTSServerCapabilities, previewTTS, restartTTSRuntime, saveTTSConfig, setIrodoriServerDir, setTTSRuntimeModel, setTTSRuntimeProfile, startIrodoriServer, startIrodoriServerDownload, startTTSModelDownload, stopIrodoriServer, testTTSConnection, unloadTTSRuntimeModel, uploadTTSVoice } from '../../../../api/tts';
-import type { TTSConfig, TTSConnectionTestResult, TTSIrodoriServerStatus, TTSModelDownloadState, TTSReadTarget, TTSResponseFormat, TTSRuntimeCodecState, TTSRuntimeModel, TTSRuntimeModelsResult, TTSRuntimeProfilesResult, TTSRuntimeState, TTSServerCapabilitiesResult, TTSVoice } from '../../../../api/tts';
+import { deleteTTSModel, deleteTTSVoice, encodeTTSLatent, fetchIrodoriServerStatus, fetchTTSHealth, fetchTTSModelDownloadStatus, fetchTTSRuntimeModels, fetchTTSRuntimeProfiles, fetchTTSVoices, getTTSCharacterConfig, getTTSConfig, getTTSServerCapabilities, previewTTS, restartTTSRuntime, saveTTSConfig, setIrodoriServerDir, setTTSProvider, setTTSRuntimeModel, setTTSRuntimeProfile, startIrodoriServer, startIrodoriServerDownload, startTTSModelDownload, stopIrodoriServer, testTTSConnection, unloadTTSRuntimeModel, uploadTTSVoice } from '../../../../api/tts';
+import { useTTSModelInfo } from '../../../tts/useTTSModelInfo';
+import { characterVoiceIdOf, narratorVoiceIdOf, narratorVoicePatch, notifyTTSProviderChanged, requestProviderOf, subscribeTTSProviderChanged, TTS_PROVIDER_LABELS, ttsProviderOf, voiceLabel } from '../../../tts/ttsProvider';
+import type { TTSConfig, TTSConnectionTestResult, TTSIrodoriServerStatus, TTSModelDownloadState, TTSProvider, TTSReadTarget, TTSResponseFormat, TTSRuntimeCodecState, TTSRuntimeModel, TTSRuntimeModelsResult, TTSRuntimeProfilesResult, TTSRuntimeState, TTSServerCapabilitiesResult, TTSVoice } from '../../../../api/tts';
 import { getCharacterTags } from '../../../../api/files';
 import type { CharacterTagInfo } from '../../../../api/files';
 import { fetchCharacterVoiceSummary } from '../../../../api/material';
@@ -20,6 +22,7 @@ import { resolveMessage, type I18NCatalog } from '../../../../api/i18n';
 import { ConfirmDialog } from '../../../ConfirmDialog';
 import { ToggleSwitch } from '../../../common/ToggleSwitch';
 import { Button } from '../../../ui/Button';
+import { Select } from '../../../ui/Select';
 import { ReadingDictionaryModal } from '../../../tts/ReadingDictionaryModal';
 import type { SectionHandle } from '../sectionTypes';
 
@@ -59,6 +62,15 @@ export const TTSSettingsPanel: React.FC<Props> = ({
     const [isConnectionOpen, setIsConnectionOpen] = useState(true);
     const [isTesting, setIsTesting] = useState(false);
     const [testResult, setTestResult] = useState<TTSConnectionTestResult | null>(null);
+    // 設定を読めなかった（刷新前と同じく、読めなかったことを出す）
+    const [configLoadFailed, setConfigLoadFailed] = useState(false);
+    // 選んでいる読み上げの種類。設定を読み終えるまでは、種類ごとの問い合わせを始めない
+    const provider = ttsProviderOf(config);
+    const requestProvider = requestProviderOf(config);
+    const providerKnown = config !== null || configLoadFailed;
+    const isIrodori = provider === 'irodori';
+    const irodoriReady = active && providerKnown && isIrodori;
+    const [providerBusy, setProviderBusy] = useState(false);
     // エンジン管理セクション（P3#5: runtime系APIを持つサーバーのみ。要件8章）。
     const [isEngineOpen, setIsEngineOpen] = useState(false);
     // null=未確認 / false=接続先が runtime系API 非対応（404等）/ true=利用可能。
@@ -66,6 +78,9 @@ export const TTSSettingsPanel: React.FC<Props> = ({
     const [engineModels, setEngineModels] = useState<TTSRuntimeModel[]>([]);
     const [engineRuntime, setEngineRuntime] = useState<TTSRuntimeState>({});
     const [engineModelSel, setEngineModelSel] = useState('');
+    // 接続先のモデルの世代など。モデルを切り替えたあとは modelInfoKey を進めて取り直す。
+    const [modelInfoKey, setModelInfoKey] = useState(0);
+    const { info: modelInfo } = useTTSModelInfo(backendUrl, modelInfoKey, irodoriReady);
     const [engineProfiles, setEngineProfiles] = useState<TTSRuntimeProfilesResult | null>(null);
     const [engineProfileSel, setEngineProfileSel] = useState('');
     const [enginePrecisionSel, setEnginePrecisionSel] = useState('');
@@ -87,6 +102,9 @@ export const TTSSettingsPanel: React.FC<Props> = ({
     const [isVoiceListOpen, setIsVoiceListOpen] = useState(false);
     const [voiceSearch, setVoiceSearch] = useState('');
     const [voicesLoaded, setVoicesLoaded] = useState(false);
+    // 声の一覧の問い合わせの番号。種類を切り替えたあとに届いた、前の種類の応答を捨てるため
+    const voicesRequestRef = useRef(0);
+    const [voicesGeneration, setVoicesGeneration] = useState(0);
     // 直近に登録したVoice ID（音声アップロード・Latent登録の直後に試聴できるよう一覧の上に出す）。
     const [recentVoiceId, setRecentVoiceId] = useState<string | null>(null);
     // 読み上げテストと試聴で読み上げる文。null は未編集（表示時にカタログの既定文へ解決する）
@@ -141,8 +159,6 @@ export const TTSSettingsPanel: React.FC<Props> = ({
     const irodoriStartAbortRef = useRef(false);
     // 声の削除のときに、その声を使っているキャラを調べるためのキャラ一覧
     const [ttsCharacters, setTtsCharacters] = useState<CharacterTagInfo[]>([]);
-    // 設定を読めなかった（刷新前と同じく、読めなかったことを出す）
-    const [configLoadFailed, setConfigLoadFailed] = useState(false);
     // 声を紐づけてあるキャラ（読み上げテストで、そのキャラの紐づけの設定で試すため）
     const [voiceCharacters, setVoiceCharacters] = useState<{ dirName: string; name: string }[]>([]);
     const loadVoiceCharacters = async () => {
@@ -177,6 +193,13 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                 if (!cancelled) setConfigLoadFailed(true);
             }
         })();
+        return () => { cancelled = true; };
+    }, [active, backendUrl]);
+
+    // Irodori-TTS だけの問い合わせ。ほかの種類を選んでいるときは行わない。
+    useEffect(() => {
+        if (!irodoriReady) return;
+        let cancelled = false;
         // 接続先の Voice ファイル API 拡張能力（フォーク版判定）。
         // 判定できない間（checked=false）はガードせず、操作結果のエラーに任せる。
         (async () => {
@@ -198,7 +221,42 @@ export const TTSSettingsPanel: React.FC<Props> = ({
             }
         })();
         return () => { cancelled = true; };
-    }, [active, backendUrl]);
+    }, [irodoriReady, backendUrl]);
+
+    // 種類の切り替え（この画面からも、ほかの画面からも）。保存していない接続の入力を
+    // 消さないよう、設定は読み直さず種類の値だけを差し替える。
+    useEffect(() => subscribeTTSProviderChanged(next => {
+        setConfig(prev => (prev ? { ...prev, provider: next } : prev));
+    }), []);
+    const handleProviderChange = async (next: TTSProvider) => {
+        if (providerBusy || next === provider) return;
+        setProviderBusy(true);
+        try {
+            await setTTSProvider(backendUrl, next);
+            notifyTTSProviderChanged(next);
+        } catch (error) {
+            console.error('[TTSSettingsPanel] provider change failed:', error);
+            showNotice(t('tts.provider.changeFailed', 'TTSの種類を切り替えられませんでした'));
+        } finally {
+            setProviderBusy(false);
+        }
+    };
+    // 種類が替わったら、前の種類の声と確認の結果を捨てる。
+    const shownProviderRef = useRef(provider);
+    useEffect(() => {
+        if (shownProviderRef.current === provider) return;
+        shownProviderRef.current = provider;
+        voicesRequestRef.current += 1;
+        setVoices([]);
+        setVoicesLoaded(false);
+        setVoicesLoading(false);
+        setVoicesGeneration(n => n + 1);
+        setRecentVoiceId(null);
+        setDeleteTarget(null);
+        setTestTarget('');
+        setVoiceCharacters([]);
+        setTestResult(null);
+    }, [provider]);
 
     const showNotice = (message: string) => {
         setNotice(message);
@@ -368,6 +426,7 @@ export const TTSSettingsPanel: React.FC<Props> = ({
         try {
             const runtime = await setTTSRuntimeModel(backendUrl, engineModelSel, true);
             setEngineRuntime(runtime);
+            setModelInfoKey(prev => prev + 1);
             showEngineNotice(t('tts.engine.loadDone', 'モデルのロードが完了しました'));
         } catch (error) {
             console.error('[TTSSettingsPanel] model load failed:', error);
@@ -463,17 +522,25 @@ export const TTSSettingsPanel: React.FC<Props> = ({
         setIsDirty(true);
     };
 
+    // 設定の保存は 1 件ずつ順に行う（先の保存を後の保存が古い値で戻さないようにする）
+    const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+    const enqueueSave = <T,>(run: () => Promise<T>): Promise<T> => {
+        const next = saveQueueRef.current.then(run);
+        saveQueueRef.current = next.catch(() => undefined);
+        return next;
+    };
+
     const handleSave = async (): Promise<boolean> => {
         if (!config || isSaving) return false;
         setIsSaving(true);
         try {
             const { apiKeySet: _apiKeySet, ...rest } = config;
             void _apiKeySet;
-            const res = await saveTTSConfig(backendUrl, {
+            const res = await enqueueSave(() => saveTTSConfig(backendUrl, {
                 ...rest,
                 apiKey: clearApiKey ? '' : apiKeyInput,
                 clearApiKey,
-            });
+            }));
             if (res.success) {
                 const cfg = await getTTSConfig(backendUrl);
                 setConfig(cfg);
@@ -481,7 +548,7 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                 setClearApiKey(false);
                 setIsDirty(false);
                 showNotice(t('tts.settings.saved', '保存しました'));
-                if (part === 'settings') {
+                if (part === 'settings' && ttsProviderOf(cfg) === 'irodori') {
                     await loadIrodoriStatus();
                     await loadEngineInfo();
                 }
@@ -521,6 +588,7 @@ export const TTSSettingsPanel: React.FC<Props> = ({
         try {
             // 保存済み設定ではなく、入力中の値で確認する。
             const result = await testTTSConnection(backendUrl, {
+                ...(requestProvider ? { provider: requestProvider } : {}),
                 connectionUrl: config.connectionUrl,
                 connectTimeoutSeconds: config.connectTimeoutSeconds,
                 apiKey: clearApiKey ? '' : apiKeyInput,
@@ -561,9 +629,9 @@ export const TTSSettingsPanel: React.FC<Props> = ({
         }
     };
     useEffect(() => {
-        if (active && part === 'settings') void loadIrodoriStatus();
+        if (irodoriReady && part === 'settings') void loadIrodoriStatus();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [active, part]);
+    }, [irodoriReady, part]);
     useEffect(() => () => {
         stopIrodoriPolling();
         irodoriStartAbortRef.current = true;
@@ -706,18 +774,22 @@ export const TTSSettingsPanel: React.FC<Props> = ({
     };
 
     const loadVoices = async (): Promise<TTSVoice[] | null> => {
+        const requestId = ++voicesRequestRef.current;
+        const isCurrent = () => voicesRequestRef.current === requestId;
         setVoicesLoading(true);
         try {
-            const list = await fetchTTSVoices(backendUrl);
+            const list = await fetchTTSVoices(backendUrl, requestProvider);
+            if (!isCurrent()) return null;
             setVoices(list);
             setVoicesLoaded(true);
             return list;
         } catch (error) {
+            if (!isCurrent()) return null;
             console.error('[TTSSettingsPanel] voices load failed:', error);
             showNotice(t('tts.voices.loadFailed', 'Voice一覧の取得に失敗しました'));
             return null;
         } finally {
-            setVoicesLoading(false);
+            if (isCurrent()) setVoicesLoading(false);
         }
     };
 
@@ -725,7 +797,7 @@ export const TTSSettingsPanel: React.FC<Props> = ({
     const snapshotVoiceIds = async (): Promise<Set<string>> => {
         if (voicesLoaded) return new Set(voices.map(voice => voice.id));
         try {
-            return new Set((await fetchTTSVoices(backendUrl)).map(voice => voice.id));
+            return new Set((await fetchTTSVoices(backendUrl, requestProvider)).map(voice => voice.id));
         } catch {
             return new Set();
         }
@@ -753,7 +825,7 @@ export const TTSSettingsPanel: React.FC<Props> = ({
         if (wasPlaying) return;
         setPreviewingId(voiceId);
         try {
-            const blob = await previewTTS(backendUrl, { text: effectivePreviewText, voiceId });
+            const blob = await previewTTS(backendUrl, { text: effectivePreviewText, voiceId, ...(requestProvider ? { provider: requestProvider } : {}) });
             const url = URL.createObjectURL(blob);
             const audio = new Audio(url);
             audio.onended = () => {
@@ -806,7 +878,10 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                         return null;
                     }
                 }));
-                setDeleteUsedBy(chars.filter((_c, i) => configs[i]?.voiceId === voiceId).map(c => c.name));
+                setDeleteUsedBy(chars.filter((_c, i) => {
+                    const assigned = configs[i];
+                    return assigned !== null && characterVoiceIdOf(assigned, provider) === voiceId;
+                }).map(c => c.name));
             } catch (error) {
                 console.error('[TTSSettingsPanel] voice usage check failed:', error);
                 setDeleteUsedBy([]);
@@ -859,7 +934,7 @@ export const TTSSettingsPanel: React.FC<Props> = ({
             const body = testTarget.startsWith(CHARACTER_TEST_PREFIX)
                 ? { text: effectivePreviewText, characterName: testTarget.slice(CHARACTER_TEST_PREFIX.length) }
                 : { text: effectivePreviewText, voiceId: testTarget };
-            const blob = await previewTTS(backendUrl, body, ctrl.signal);
+            const blob = await previewTTS(backendUrl, { ...body, ...(requestProvider ? { provider: requestProvider } : {}) }, ctrl.signal);
             if (testAudioUrl) URL.revokeObjectURL(testAudioUrl);
             const url = URL.createObjectURL(blob);
             setTestAudioUrl(url);
@@ -889,13 +964,14 @@ export const TTSSettingsPanel: React.FC<Props> = ({
         void audio.play();
     };
 
-    // 声のタブでは、開いたときに声の一覧を読む
+    // 声のタブとナレーターの欄では、開いたときと種類が替わったときに声の一覧を読む
+    const wantsVoices = part === 'voices' || isNarratorOpen;
     useEffect(() => {
-        if (part !== 'voices' || !active || voicesLoaded || voicesLoading) return;
+        if (!wantsVoices || !active || !providerKnown || voicesLoaded || voicesLoading) return;
         void loadVoices();
-        // 一覧の読み込みは開いたときに一度だけ
+        // 一覧の読み込みは、開いたときと種類が替わったときに一度だけ
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [part, active, voicesLoaded]);
+    }, [wantsVoices, active, providerKnown, voicesLoaded, voicesGeneration]);
 
     // 参照音声の選択。合計秒数表示のため duration を測る。
     const setLatentAudio = (file: File | null) => {
@@ -978,26 +1054,23 @@ export const TTSSettingsPanel: React.FC<Props> = ({
         }
     };
 
-    // グローバル設定の一部項目（ナレーター設定）は即時保存する（persistFormat 方式）。
+    // グローバル設定の一部項目（ナレーター設定など）は即時保存する。
+    // 画面には書きかけの接続先が残っていることがあるため、保存済みの設定を読み直して変えた項目だけを差し替える。
     const persistConfigPatch = async (patch: Partial<TTSConfig>) => {
         if (!config) return;
         setConfig(prev => (prev ? { ...prev, ...patch } : prev));
         try {
-            const { apiKeySet: _apiKeySet, ...rest } = config;
-            void _apiKeySet;
-            await saveTTSConfig(backendUrl, { ...rest, ...patch, apiKey: '', clearApiKey: false });
+            await enqueueSave(async () => {
+                const { apiKeySet: _apiKeySet, ...saved } = await getTTSConfig(backendUrl);
+                void _apiKeySet;
+                await saveTTSConfig(backendUrl, { ...saved, ...patch, apiKey: '', clearApiKey: false });
+            });
         } catch (error) {
             console.error('[TTSSettingsPanel] config patch save failed:', error);
         }
     };
 
-    const toggleNarratorSection = () => {
-        setIsNarratorOpen(prev => {
-            const next = !prev;
-            if (next && !voicesLoaded && !voicesLoading) void loadVoices();
-            return next;
-        });
-    };
+    const toggleNarratorSection = () => setIsNarratorOpen(prev => !prev);
 
     // D&D エリア。音声（wav）と latent（.pt/.pth）の両対応（設計04の2章）。
     const handleLatentDrop = (e: React.DragEvent) => {
@@ -1029,7 +1102,28 @@ export const TTSSettingsPanel: React.FC<Props> = ({
             {/* 声のタブでは、広い画面は左に声の登録・右に読み上げテスト、狭い画面は縦に積む */}
             <div className={part === 'voices' ? 'grid gap-4 lg:grid-cols-2 items-start' : 'space-y-4'}>
                         {part === 'settings' && (<>
-                        {/* 接続設定セクション */}
+                        {/* 読み上げの種類。選べるものが1つだけのときは出さない */}
+                        {(config?.availableProviders?.length ?? 0) > 1 && (
+                        <div className="flex flex-wrap items-center gap-2 px-1">
+                            <label className="text-sm font-medium text-fg" htmlFor="tts-provider">
+                                {t('tts.provider.label', 'TTSの種類')}
+                            </label>
+                            <Select
+                                id="tts-provider"
+                                value={provider}
+                                options={(config?.availableProviders ?? []).map(p => ({
+                                    value: p,
+                                    label: t(TTS_PROVIDER_LABELS[p].key, TTS_PROVIDER_LABELS[p].fallback),
+                                }))}
+                                onChange={value => void handleProviderChange(value as TTSProvider)}
+                                disabled={providerBusy}
+                                className="w-auto min-w-48"
+                            />
+                        </div>
+                        )}
+
+                        {/* 接続設定セクション（Irodori-TTS） */}
+                        {isIrodori && (
                         <div className="border border-line-strong rounded-lg overflow-hidden">
                             <button
                                 onClick={() => setIsConnectionOpen(prev => !prev)}
@@ -1303,8 +1397,9 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                 </div>
                             )}
                         </div>
+                        )}
 
-                        {/* 文体指示（Irodori-TTS 用の絵文字による感情表現の ON/OFF）。刷新前と同じく接続設定のすぐ下に置く */}
+                        {/* 文体指示（読み上げへ感情を乗せる演技指示の ON/OFF）。刷新前と同じく接続設定のすぐ下に置く */}
                         <div className="border border-line-strong rounded-lg overflow-hidden">
                             <button
                                 onClick={() => setIsEmojiStyleOpen(prev => !prev)}
@@ -1312,19 +1407,19 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                             >
                                 {isEmojiStyleOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                                 <Smile size={16} className="text-accent" />
-                                {t('tts.emojiStyle.section', '文体指示（絵文字による感情表現）')}
+                                {t('tts.emojiStyle.section', '文体指示（絵文字・タグによる感情表現）')}
                             </button>
                             {isEmojiStyleOpen && config && (
                                 <div className="p-4 space-y-3">
                                     <ToggleSwitch
                                         checked={config.emojiStyleEnabled}
                                         onChange={value => void persistConfigPatch({ emojiStyleEnabled: value })}
-                                        label={t('tts.emojiStyle.enabled', 'Irodori-TTS用文体指示')}
+                                        label={t('tts.emojiStyle.enabled', '読み上げ用の文体指示')}
                                         labelPosition="right"
                                         accent="orange"
                                     />
                                     <p className="text-xs text-fg-muted">
-                                        {t('tts.emojiStyle.hint', '有効にすると、AIが対応絵文字を文へ添えて応答し、読み上げ音声へ感情が乗ります。絵文字は画面表示と画像生成では常に取り除かれ、音声生成にだけ使われます。変更は即時保存されます。')}
+                                        {t('tts.emojiStyle.hint', '有効にすると、AIが読み上げ用の演技指示を文へ添えて応答し、読み上げ音声へ感情が乗ります。v4のモデルでは対応絵文字、v5のモデルでは演技指示のタグを使います。絵文字とタグは画面表示と画像生成では常に取り除かれ、音声生成にだけ使われます。変更は即時保存されます。')}
                                     </p>
                                 </div>
                             )}
@@ -1332,7 +1427,7 @@ export const TTSSettingsPanel: React.FC<Props> = ({
 
                         {/* エンジン管理セクション（P3#5: モデル選択・ロード／オフロード・プロファイル・再起動。要件8章）。
                             runtime系API 対応サーバー（燈版）と判定できたときだけセクションごと表示する。 */}
-                        {engineSupported === true && (
+                        {isIrodori && engineSupported === true && (
                         <div className="border border-line-strong rounded-lg overflow-hidden">
                             <button
                                 onClick={toggleEngineSection}
@@ -1589,7 +1684,7 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                         {isVoiceListOpen && (() => {
                                             const query = voiceSearch.trim().toLowerCase();
                                             const filtered = query
-                                                ? voices.filter(voice => voice.id.toLowerCase().includes(query))
+                                                ? voices.filter(voice => voiceLabel(voice).toLowerCase().includes(query))
                                                 : voices;
                                             return (
                                                 <>
@@ -1625,7 +1720,7 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                                             <div className="max-h-[27.5rem] overflow-y-auto custom-scrollbar space-y-1.5 pr-1">
                                                                 {filtered.map(voice => (
                                                                     <div key={voice.id} className="flex items-center gap-2 px-3 py-2 bg-surface border border-line-strong rounded">
-                                                                        <span className="text-sm text-fg truncate">{voice.id}</span>
+                                                                        <span className="text-sm text-fg truncate">{voiceLabel(voice)}</span>
                                                                         <button
                                                                             onClick={() => void handlePreview(voice.id)}
                                                                             className="ml-auto shrink-0 flex items-center gap-1.5 px-2.5 py-1 text-xs text-accent hover:text-fg bg-accent-soft hover:bg-accent-soft border border-line-strong rounded transition-colors"
@@ -1634,13 +1729,13 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                                                             {previewingId === voice.id ? <Square size={13} /> : <Play size={13} />}
                                                                             <span>{previewingId === voice.id ? t('tts.button.stop', '停止') : t('tts.voices.preview', '試聴')}</span>
                                                                         </button>
-                                                                        <button
+                                                                        {isIrodori && <button
                                                                             onClick={() => openDeleteConfirm(voice.id)}
                                                                             className="shrink-0 p-1.5 text-fg-muted hover:text-danger hover:bg-danger/10 rounded transition-colors"
                                                                             title={t('tts.voices.delete', '削除')}
                                                                         >
                                                                             <Trash2 size={13} />
-                                                                        </button>
+                                                                        </button>}
                                                                     </div>
                                                                 ))}
                                                             </div>
@@ -1652,7 +1747,7 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                     </div>
                                     {/* Latent生成エリア（P2#2: 要件5.2・設計04の2章。
                                         Latent登録対応（AlSlime対応フォーク版）サーバー接続時のみ表示する） */}
-                                    {latentFeaturesAvailable && (
+                                    {isIrodori && latentFeaturesAvailable && (
                                     <div className="border-t border-line-strong pt-3 space-y-2">
                                         <label className="block text-xs text-fg-muted">
                                             {t('tts.latent.section', 'Latent生成')}
@@ -1790,7 +1885,8 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                     </div>
                                     )}
 
-                                    {/* アップロード（フォーク版接続時はLatentも直接アップロード可能。位置はLatent生成の下） */}
+                                    {/* アップロード（Irodori-TTS だけ。フォーク版接続時はLatentも直接アップロード可能。位置はLatent生成の下） */}
+                                    {isIrodori && (
                                     <div className="border-t border-line-strong pt-3 space-y-2">
                                         <label className="block text-xs text-fg-muted">
                                             {latentFeaturesAvailable
@@ -1831,10 +1927,11 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                         )}
                                         <p className="text-xs text-fg-muted">
                                             {latentFeaturesAvailable
-                                                ? t('tts.voices.uploadHintDirect', '対応形式: wav / flac / mp3 / m4a / ogg / opus / aac / webm / pt / pth。参照音声はv4-Smallで合計120秒まで。')
-                                                : t('tts.voices.uploadHint', '対応形式: wav / flac / mp3 / m4a / ogg / opus / aac / webm。参照音声はv4-Smallで合計120秒まで。')}
+                                                ? t('tts.voices.uploadHintDirect', '対応形式: wav / flac / mp3 / m4a / ogg / opus / aac / webm / pt / pth。参照音声は合計120秒まで（v4 Small・v5 Small）。')
+                                                : t('tts.voices.uploadHint', '対応形式: wav / flac / mp3 / m4a / ogg / opus / aac / webm。参照音声は合計120秒まで（v4 Small・v5 Small）。')}
                                         </p>
                                     </div>
+                                    )}
                                 </div>
                             )}
                         </div>
@@ -1888,7 +1985,7 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                         </optgroup>
                                     )}
                                     {voices.map(voice => (
-                                        <option key={voice.id} value={voice.id}>{voice.id}</option>
+                                        <option key={voice.id} value={voice.id}>{voiceLabel(voice)}</option>
                                     ))}
                                 </select>
                             </div>
@@ -1957,10 +2054,13 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                             <option value="mp3">mp3</option>
                                         </select>
                                     </div>
+                                    {isIrodori && (
                                     <p className="text-xs text-fg-muted">
                                         {t('tts.responseFormat.hint', 'mp3はIrodori-TTS-Server側にmp3エンコーダー（FFmpeg）が必要です。変更は以後の生成から適用されます。')}
                                     </p>
-                                    {/* 生成のステップ数。入力確定（blur / Enter）で保存する。 */}
+                                    )}
+                                    {/* 生成のステップ数（Irodori-TTS）。入力確定（blur / Enter）で保存する。 */}
+                                    {isIrodori && (<>
                                     <label className="flex items-center gap-2 text-xs text-fg-muted">
                                         {t('tts.numSteps.label', '生成のステップ数')}
                                         <input
@@ -1981,6 +2081,12 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                     <p className="text-xs text-fg-muted">
                                         {t('tts.numSteps.hint', '1〜100で指定します（既定は40）。少ないほど生成が速く、GPUの負荷も下がりますが、音質は落ちます。変更は以後の生成から適用されます。')}
                                     </p>
+                                    {modelInfo?.meanflow && (
+                                        <p className="text-xs text-warn">
+                                            {t('tts.numSteps.meanflowHint', '選択中の高速モデルではこの値を使わず、モデルの既定（4）で生成します。')}
+                                        </p>
+                                    )}
+                                    </>)}
                                     {/* 間の設定: チャンク間の無音（結合と逐次再生で同じ値）と TURN 間の間（通し再生で待つ）。
                                         入力確定（blur / Enter）で保存する。 */}
                                     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -2034,19 +2140,19 @@ export const TTSSettingsPanel: React.FC<Props> = ({
                                             {t('tts.narrator.voice', 'ナレーター用Voice')}
                                         </label>
                                         <select
-                                            value={config.narratorVoiceId}
-                                            onChange={e => void persistConfigPatch({ narratorVoiceId: e.target.value })}
+                                            value={narratorVoiceIdOf(config)}
+                                            onChange={e => void persistConfigPatch(narratorVoicePatch(config, e.target.value))}
                                             className="bg-surface border border-line-strong text-fg text-sm rounded px-2 py-1.5 outline-none focus:border-accent"
                                         >
                                             <option value="">{t('tts.charAssign.voiceNone', '（未設定）')}</option>
                                             {/* 保存済みの Voice が一覧に無い（サーバーで消えた・未接続など）ときも、未設定に見えないよう選択肢に残す */}
-                                            {config.narratorVoiceId && !voices.some(voice => voice.id === config.narratorVoiceId) && (
-                                                <option value={config.narratorVoiceId}>
-                                                    {t('tts.narrator.voiceNotInList', '{{name}}（Voice一覧に無い）').split('{{name}}').join(config.narratorVoiceId)}
+                                            {narratorVoiceIdOf(config) && !voices.some(voice => voice.id === narratorVoiceIdOf(config)) && (
+                                                <option value={narratorVoiceIdOf(config)}>
+                                                    {t('tts.narrator.voiceNotInList', '{{name}}（Voice一覧に無い）').split('{{name}}').join(narratorVoiceIdOf(config))}
                                                 </option>
                                             )}
                                             {voices.map(voice => (
-                                                <option key={voice.id} value={voice.id}>{voice.id}</option>
+                                                <option key={voice.id} value={voice.id}>{voiceLabel(voice)}</option>
                                             ))}
                                         </select>
                                     </div>
